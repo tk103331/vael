@@ -12,6 +12,7 @@ import (
 type Environment struct {
 	Name, Kind, Target, Root, Binary string
 	Auth, KeyPath, DockerHost        string
+	ProxyJump                        string
 	Port                             int
 }
 type Environments struct{ Profiles, Recent []Environment }
@@ -21,7 +22,7 @@ func (e Environment) Key() string {
 	if e.Kind == "" {
 		root = filepath.Clean(e.Root)
 	}
-	data, _ := json.Marshal([]any{e.Kind, e.Target, root, e.Port, e.Auth, e.KeyPath, e.DockerHost})
+	data, _ := json.Marshal([]any{e.Kind, e.Target, root, e.Port, e.Auth, e.KeyPath, e.DockerHost, e.ProxyJump})
 	return string(data)
 }
 func (e Environment) Label() string {

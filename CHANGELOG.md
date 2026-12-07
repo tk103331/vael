@@ -1,5 +1,17 @@
 # 更新日志
 
+## 0.9.6
+
+- **Worktree**：标题栏新增 Worktree 切换器（位于分支之前），列出仓库工作区、标记当前项并可直接切换；面板支持新建、打开、移除、**锁定／解锁**，识别 **locked / prunable** 并一键 `prune`，显示每个工作区的未提交改动数；分支已在其他 Worktree 检出时直接打开对应工作区。
+- **Worktree 创建与迁移**：创建对话框支持新分支、已有分支、分离 HEAD、**PR/MR 编号或链接**；可指定来源 ref、位置并记住上次位置；支持 `.worktreeinclude` 复制 `.env`、依赖等忽略文件，以及 `.vael/worktree-setup` 创建后初始化命令；新增「与当前工作区逐文件比较」和「迁移未提交改动」（补丁先检查，冲突时保持原样）。
+- **Agent 隔离**：Agent 会话继续使用独立 Worktree；关闭会话时，干净且无新提交的 Worktree 自动清理并删除 `vael/` 分支，有改动或提交则保留。
+- **远程 SSH**：支持多跳 **ProxyJump**、连接保活与 ssh-agent；核心连接读取 `~/.ssh/config` 的 `Host`、`Match`、`Include`、HostName／User／Port／IdentityFile／ProxyJump；状态栏显示远端系统与核心版本。
+- **远程环境管理**：连接对话框可从已保存环境或最近项目快速填入，带内联校验与连接进度／失败原因；环境菜单标记当前环境，设置页支持复制配置、Dev Container 入口与数量显示；远程项目选择器可直接输入路径。
+- **Dev Container**：支持 `postCreateCommand`／`postStartCommand`、`workspaceMount`／`mounts`、`containerEnv`／`remoteEnv`、`runArgs`，以及 `${localWorkspaceFolder}`、`${containerWorkspaceFolder}`、`${localEnv:…}`、`${containerEnv:…}` 变量；Compose 只在首次创建时运行 postCreate。
+- **端口转发**：转发规则随会话保存，重新打开同一环境的同一项目时恢复；本地端口占用则跳过。
+- **MyGo 0.11**：升级到 MyGo 0.11.1，列表行改为普通元素并适配焦点/选中行为，修复快速打开、命令面板、主题选择等列表的 Enter 操作。
+- **验证**：新增本地 Docker 端到端测试，覆盖 SSH、Docker 与 DevContainer 三类远程环境（核心安装、文件、命令、端口转发）。
+
 ## 0.9.5
 
 - **运行配置与测试**：任务面板可以保存按项目区分的命名运行配置，并从 Go、Cargo、Python、Makefile 与 `package.json` 发现常见构建／测试命令；测试输出解析为通过／失败／跳过列表（Go、TAP、pytest），带文件位置的条目可直接跳转。

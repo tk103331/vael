@@ -253,16 +253,31 @@ func TestCoreProcess(t *testing.T) {
 	exerciseClient(t, c)
 }
 func TestConnectionCommands(t *testing.T) {
+	sshOptions := []string{
+		"-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm_%C",
+		"-o", "ControlPersist=30m", "-o", "ConnectTimeout=15",
+		"-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
+		"-o", "TCPKeepAlive=yes",
+	}
+	sshCommand := func(tty bool, extra []string, tail ...string) Command {
+		flag := "-T"
+		if tty {
+			flag = "-tt"
+		}
+		args := append([]string{flag}, sshOptions...)
+		args = append(args, extra...)
+		return Command{"ssh", append(args, tail...)}
+	}
 	for _, test := range []struct {
 		config         Connection
 		core, terminal Command
 	}{
 		{Connection{Kind: KindSSH, Target: "devbox", Root: "/srv/a'b", Binary: "/opt/vael-core"},
-			Command{"ssh", append(append([]string{"-T"}, []string{"-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm_%C", "-o", "ControlPersist=30m", "-o", "ConnectTimeout=15"}...), "devbox", "'/opt/vael-core' --stdio")},
-			Command{"ssh", append(append([]string{"-tt"}, []string{"-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm_%C", "-o", "ControlPersist=30m", "-o", "ConnectTimeout=15"}...), "devbox", `cd '/srv/a'"'"'b' && exec "${SHELL:-/bin/sh}" -l`)}},
+			sshCommand(false, nil, "devbox", "'/opt/vael-core' --stdio"),
+			sshCommand(true, nil, "devbox", `cd '/srv/a'"'"'b' && exec "${SHELL:-/bin/sh}" -l`)},
 		{Connection{Kind: KindSSH, Target: "devbox", Root: "/srv/a'b", Binary: "/opt/vael-core", Port: 2222},
-			Command{"ssh", append(append(append([]string{"-T"}, []string{"-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm_%C", "-o", "ControlPersist=30m", "-o", "ConnectTimeout=15"}...), "-p", "2222"), "devbox", "'/opt/vael-core' --stdio")},
-			Command{"ssh", append(append(append([]string{"-tt"}, []string{"-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm_%C", "-o", "ControlPersist=30m", "-o", "ConnectTimeout=15"}...), "-p", "2222"), "devbox", `cd '/srv/a'"'"'b' && exec "${SHELL:-/bin/sh}" -l`)}},
+			sshCommand(false, []string{"-p", "2222"}, "devbox", "'/opt/vael-core' --stdio"),
+			sshCommand(true, []string{"-p", "2222"}, "devbox", `cd '/srv/a'"'"'b' && exec "${SHELL:-/bin/sh}" -l`)},
 		{Connection{Kind: KindDocker, Target: "dev-container", Root: "/workspace", Binary: "vael-core"}, Command{"docker", []string{"exec", "-i", "--", "dev-container", "/bin/sh", "-c", "'vael-core' --stdio"}}, Command{"docker", []string{"exec", "-it", "--workdir", "/workspace", "--", "dev-container", "/bin/sh", "-l"}}},
 		{Connection{Kind: KindWSL, Target: "Ubuntu", Root: "/home/dev/project", Binary: "/usr/local/bin/vael-core"}, Command{"wsl.exe", []string{"--distribution", "Ubuntu", "--exec", "/bin/sh", "-c", "'/usr/local/bin/vael-core' --stdio"}}, Command{"wsl.exe", []string{"--distribution", "Ubuntu", "--cd", "/home/dev/project", "--exec", "/bin/sh", "-l"}}},
 		{Connection{Kind: KindWSL, Root: "/home/dev/project", Binary: "vael-core"}, Command{"wsl.exe", []string{"--exec", "/bin/sh", "-c", "'vael-core' --stdio"}}, Command{"wsl.exe", []string{"--cd", "/home/dev/project", "--exec", "/bin/sh", "-l"}}},

@@ -20,7 +20,7 @@ import (
 // Version is the version of the core and of the app that speaks with it.
 // It changes with the core's behavior, so that a remote one is replaced
 // when it is older.
-const Version = "0.9.5"
+const Version = "0.9.6"
 
 // Connection describes how to reach the machine the core runs on. The
 // credentials are kept outside the editor's saved settings.
@@ -28,7 +28,10 @@ type Connection struct {
 	Kind, Target, Root, Binary string
 	Port                       int
 	Auth, KeyPath, Password    string
-	DockerHost                 string
+	// ProxyJump is the SSH jump host or hosts to go through, as ssh -J
+	// takes them: user@host[:port], or several separated by commas.
+	ProxyJump  string
+	DockerHost string
 }
 
 // Command is a program to run, with its arguments.
@@ -67,6 +70,11 @@ func (c Connection) Validate() error {
 	}
 	if strings.ContainsAny(c.KeyPath+c.DockerHost, "\r\n\x00") {
 		return fmt.Errorf("连接设置包含无效字符")
+	}
+	if jump := strings.TrimSpace(c.ProxyJump); jump != "" {
+		if strings.HasPrefix(jump, "-") || strings.ContainsAny(jump, " \t\r\n\x00") {
+			return fmt.Errorf("跳板机地址无效")
+		}
 	}
 	if !strings.HasPrefix(c.Root, "/") || strings.ContainsRune(c.Root, 0) {
 		return fmt.Errorf("目标项目需要 Linux/Unix 绝对路径")
@@ -124,7 +132,27 @@ func sshArgs() []string {
 		"-o", "ControlPath=~/.ssh/cm_%C",
 		"-o", "ControlPersist=30m",
 		"-o", "ConnectTimeout=15",
+		"-o", "ServerAliveInterval=30",
+		"-o", "ServerAliveCountMax=4",
+		"-o", "TCPKeepAlive=yes",
 	}
+}
+
+// sshOptions are the options of one SSH command, with its port and jump
+// host, and a terminal or not.
+func (c Connection) sshOptions(terminal bool) []string {
+	args := []string{"-T"}
+	if terminal {
+		args[0] = "-tt"
+	}
+	args = append(args, sshArgs()...)
+	if c.Port > 0 {
+		args = append(args, "-p", fmt.Sprintf("%d", c.Port))
+	}
+	if jump := strings.TrimSpace(c.ProxyJump); jump != "" {
+		args = append(args, "-J", jump)
+	}
+	return args
 }
 
 // hostCommand is a command run on the host: a probe, an installation, the
@@ -135,10 +163,7 @@ func (c Connection) hostCommand(command string) (Command, error) {
 	}
 	switch c.Kind {
 	case KindSSH:
-		args := append([]string{"-T"}, sshArgs()...)
-		if c.Port > 0 {
-			args = append(args, "-p", fmt.Sprintf("%d", c.Port))
-		}
+		args := c.sshOptions(false)
 		return Command{"ssh", append(args, c.Target, command)}, nil
 	case KindDocker:
 		return Command{"docker", []string{"exec", "--", c.Target, "/bin/sh", "-c", command}}, nil
@@ -159,10 +184,7 @@ func (c Connection) CoreCommand() (Command, error) {
 	}
 	switch c.Kind {
 	case KindSSH:
-		args := append([]string{"-T"}, sshArgs()...)
-		if c.Port > 0 {
-			args = append(args, "-p", fmt.Sprintf("%d", c.Port))
-		}
+		args := c.sshOptions(false)
 		return Command{"ssh", append(args, c.Target, shellPath(c.corePath())+" --stdio")}, nil
 	case KindDocker:
 		// exec runs no shell: the core is started by the shell of the
@@ -186,10 +208,7 @@ func (c Connection) TerminalCommand() (Command, error) {
 	}
 	switch c.Kind {
 	case KindSSH:
-		args := append([]string{"-tt"}, sshArgs()...)
-		if c.Port > 0 {
-			args = append(args, "-p", fmt.Sprintf("%d", c.Port))
-		}
+		args := c.sshOptions(true)
 		shell := `cd ` + QuoteShell(c.Root) + ` && exec "${SHELL:-/bin/sh}" -l`
 		return Command{"ssh", append(args, c.Target, shell)}, nil
 	case KindDocker:
@@ -230,10 +249,7 @@ func (c Connection) AgentCommand(command string, env map[string]string) (Command
 	shell := script.String()
 	switch c.Kind {
 	case KindSSH:
-		args := append([]string{"-T"}, sshArgs()...)
-		if c.Port > 0 {
-			args = append(args, "-p", fmt.Sprintf("%d", c.Port))
-		}
+		args := c.sshOptions(false)
 		return Command{"ssh", append(args, c.Target, "exec /bin/sh -lc "+QuoteShell(shell))}, nil
 	case KindDocker:
 		return Command{"docker", []string{"exec", "-i", "--workdir", c.Root, "--", c.Target, "/bin/sh", "-lc", shell}}, nil

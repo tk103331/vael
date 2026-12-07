@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -25,7 +27,15 @@ type Devcontainer struct {
 	RemoteUser      string
 	ForwardPorts    []int
 	ContainerEnv    map[string]string
+	RemoteEnv       map[string]string
 	RunArgs         []string
+	// WorkspaceMount replaces the default mount of the project into the
+	// container; Mounts add the others. PostCreate runs when the container
+	// is first made, and PostStart every time it starts.
+	WorkspaceMount string
+	Mounts         []string
+	PostCreate     []string
+	PostStart      []string
 }
 
 // FindDevcontainer reads the devcontainer of a project, if it has one.
@@ -66,7 +76,12 @@ func ParseDevcontainer(path string, data []byte) (*Devcontainer, error) {
 		ForwardPorts      []json.RawMessage `json:"forwardPorts"`
 		AppPort           json.RawMessage   `json:"appPort"`
 		ContainerEnv      map[string]string `json:"containerEnv"`
+		RemoteEnv         map[string]string `json:"remoteEnv"`
 		RunArgs           []string          `json:"runArgs"`
+		WorkspaceMount    string            `json:"workspaceMount"`
+		Mounts            json.RawMessage   `json:"mounts"`
+		PostCreateCommand json.RawMessage   `json:"postCreateCommand"`
+		PostStartCommand  json.RawMessage   `json:"postStartCommand"`
 	}
 	if err := json.Unmarshal(stripJSONComments(data), &raw); err != nil {
 		return nil, fmt.Errorf("devcontainer.json 无法解析：%w", err)
@@ -74,7 +89,11 @@ func ParseDevcontainer(path string, data []byte) (*Devcontainer, error) {
 	config := &Devcontainer{
 		Path: path, Name: raw.Name, Image: strings.TrimSpace(raw.Image),
 		Service: strings.TrimSpace(raw.Service), WorkspaceFolder: strings.TrimSpace(raw.WorkspaceFolder),
-		RemoteUser: strings.TrimSpace(raw.RemoteUser), ContainerEnv: raw.ContainerEnv, RunArgs: raw.RunArgs,
+		RemoteUser: strings.TrimSpace(raw.RemoteUser), ContainerEnv: raw.ContainerEnv,
+		RemoteEnv: raw.RemoteEnv, RunArgs: raw.RunArgs, WorkspaceMount: strings.TrimSpace(raw.WorkspaceMount),
+		Mounts:     devcontainerMounts(raw.Mounts),
+		PostCreate: devcontainerCommands(raw.PostCreateCommand),
+		PostStart:  devcontainerCommands(raw.PostStartCommand),
 	}
 	if len(raw.Build) > 0 {
 		var object struct {
@@ -118,16 +137,137 @@ func ParseDevcontainer(path string, data []byte) (*Devcontainer, error) {
 }
 
 // DefaultWorkspaceFolder is where the project is mounted when the config
-// does not say.
+// does not say, with the devcontainer's variables filled in.
 func (d *Devcontainer) DefaultWorkspaceFolder() string {
-	if d.WorkspaceFolder != "" {
-		return d.WorkspaceFolder
-	}
 	root := d.Root
 	if root == "" {
 		root = filepath.Dir(filepath.Dir(d.Path))
 	}
-	return "/workspaces/" + filepath.Base(root)
+	folder := d.WorkspaceFolder
+	if folder == "" {
+		folder = "/workspaces/" + filepath.Base(root)
+	}
+	return d.Expand(folder, root, folder)
+}
+
+// Expand fills the devcontainer variables of a text: the two workspace
+// folders and their names, the local environment, and the container's.
+func (d *Devcontainer) Expand(text, localRoot, containerFolder string) string {
+	return devcontainerVariable.ReplaceAllStringFunc(text, func(match string) string {
+		name := strings.TrimSuffix(strings.TrimPrefix(match, "${"), "}")
+		switch name {
+		case "localWorkspaceFolder":
+			return localRoot
+		case "containerWorkspaceFolder":
+			return containerFolder
+		case "localWorkspaceFolderBasename":
+			return filepath.Base(localRoot)
+		case "containerWorkspaceFolderBasename":
+			return filepath.Base(containerFolder)
+		}
+		if value, ok := strings.CutPrefix(name, "localEnv:"); ok {
+			return os.Getenv(value)
+		}
+		if value, ok := strings.CutPrefix(name, "containerEnv:"); ok {
+			return d.ContainerEnv[value]
+		}
+		return match
+	})
+}
+
+var devcontainerVariable = regexp.MustCompile(`\$\{[^}]+\}`)
+
+// devcontainerCommands reads a command of a devcontainer: a shell command,
+// an argument list, or named commands.
+func devcontainerCommands(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if text = strings.TrimSpace(text); text != "" {
+			return []string{text}
+		}
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) == nil {
+		if len(list) == 0 {
+			return nil
+		}
+		quoted := make([]string, len(list))
+		for i, argument := range list {
+			quoted[i] = devcontainerQuote(argument)
+		}
+		return []string{strings.Join(quoted, " ")}
+	}
+	var named map[string]json.RawMessage
+	if json.Unmarshal(raw, &named) == nil {
+		keys := make([]string, 0, len(named))
+		for key := range named {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		var commands []string
+		for _, key := range keys {
+			commands = append(commands, devcontainerCommands(named[key])...)
+		}
+		return commands
+	}
+	return nil
+}
+
+func devcontainerQuote(argument string) string {
+	return "'" + strings.ReplaceAll(argument, "'", `'"'"'`) + "'"
+}
+
+// devcontainerMounts reads the mounts of a devcontainer: strings as Docker
+// mount options, or objects of type, source and target.
+func devcontainerMounts(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		if one = strings.TrimSpace(one); one != "" {
+			return []string{one}
+		}
+		return nil
+	}
+	var values []json.RawMessage
+	if json.Unmarshal(raw, &values) != nil {
+		return nil
+	}
+	var mounts []string
+	for _, value := range values {
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			if text = strings.TrimSpace(text); text != "" {
+				mounts = append(mounts, text)
+			}
+			continue
+		}
+		var object struct {
+			Type, Source, Target string
+			ReadOnly             bool `json:"readOnly"`
+		}
+		if json.Unmarshal(value, &object) != nil || object.Target == "" {
+			continue
+		}
+		parts := []string{}
+		if object.Type != "" {
+			parts = append(parts, "type="+object.Type)
+		}
+		if object.Source != "" {
+			parts = append(parts, "source="+object.Source)
+		}
+		parts = append(parts, "target="+object.Target)
+		if object.ReadOnly {
+			parts = append(parts, "readonly")
+		}
+		mounts = append(mounts, strings.Join(parts, ","))
+	}
+	return mounts
 }
 
 func parseDevcontainerPorts(values []json.RawMessage) []int {

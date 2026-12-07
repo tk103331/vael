@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -54,7 +55,13 @@ func (a *app) remoteProjectPickerView(c *ui.Context, p palette) {
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(520).Padding(18).Gap(10).Children(func() {
 			ui.Text(c, "打开环境中的项目").FontSize(17).FontWeight(650)
-			ui.Text(c, picker.path).FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…")
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				input := ui.TextInput(c, &picker.path).FillWidth().Label("环境中的路径").ReadOnly(picker.loading)
+				if quiet(c, "前往", picker.loading, p) || input.Submitted() {
+					picker.path = path.Clean(strings.TrimSpace(picker.path))
+					a.loadRemoteProjectEntries(picker)
+				}
+			})
 			ui.Row(c).Gap(8).Children(func() {
 				if ui.Button(c, "上级目录").Disabled(picker.loading || path.Dir(picker.path) == picker.path).Clicked() {
 					picker.path = path.Dir(picker.path)

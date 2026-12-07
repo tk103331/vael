@@ -33,6 +33,10 @@ type Worktree struct {
 	Path, Head, Branch string
 	Detached           bool
 	Bare               bool
+	Locked             bool
+	LockReason         string
+	Prunable           bool
+	PruneReason        string
 }
 
 func ParseWorktrees(raw string) []Worktree {
@@ -43,12 +47,18 @@ func ParseWorktrees(raw string) []Worktree {
 		}
 		var item Worktree
 		for _, line := range strings.Split(block, "\n") {
-			if line == "detached" {
+			switch line {
+			case "detached":
 				item.Detached = true
 				continue
-			}
-			if line == "bare" {
+			case "bare":
 				item.Bare = true
+				continue
+			case "locked":
+				item.Locked = true
+				continue
+			case "prunable":
+				item.Prunable = true
 				continue
 			}
 			key, value, ok := strings.Cut(line, " ")
@@ -63,6 +73,10 @@ func ParseWorktrees(raw string) []Worktree {
 				item.Head = value
 			case "branch":
 				item.Branch = strings.TrimPrefix(value, "refs/heads/")
+			case "locked":
+				item.Locked, item.LockReason = true, value
+			case "prunable":
+				item.Prunable, item.PruneReason = true, value
 			}
 		}
 		if item.Path != "" {

@@ -229,14 +229,15 @@ func (a *app) actionView(c *ui.Context, p palette) {
 		ui.Column(c).Width(520).Padding(16).Gap(10).Children(func() {
 			ui.Text(c, "代码操作").FontSize(15).FontWeight(650)
 			state := ui.ListState{
-				Selected: &list.selected,
-				Key:      func(i int) any { return list.items[i].title },
-				Label:    func(i int) string { return list.items[i].title },
+				Selected:   &list.selected,
+				KeepAccent: true,
+				Key:        func(i int) any { return list.items[i].title },
+				Label:      func(i int) string { return list.items[i].title },
 			}
 			rows := ui.List(c, &state, len(list.items), func(i int) {
 				item := list.items[i]
 				chosen := i == list.selected
-				b := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Gap(6).
+				b := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).
 					Radius(5).AlignItems(ui.Center).Label(item.title)
 				if b.Hovered() {
 					b.Background(p.edge)
@@ -254,7 +255,7 @@ func (a *app) actionView(c *ui.Context, p palette) {
 						ui.Text(c, item.kind).FontSize(9.5).TextColor(kindColor).SingleLine()
 					}
 				})
-				if b.Clicked() {
+				if b.RowClicked() {
 					choose(i)
 				}
 			})

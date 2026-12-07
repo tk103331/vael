@@ -173,16 +173,17 @@ func startDevcontainer(ctx context.Context, host string, config workspace.Devcon
 			}
 			args = append(args, "-f", file)
 		}
+		ps := append(append([]string{}, args...), "ps", "-q")
+		if config.Service != "" {
+			ps = append(ps, config.Service)
+		}
+		before, _ := runDocker(ctx, host, root, ps...)
 		up := append(append([]string{}, args...), "up", "-d")
 		if config.Service != "" {
 			up = append(up, config.Service)
 		}
 		if _, err := runDocker(ctx, host, root, up...); err != nil {
 			return "", "", err
-		}
-		ps := append(append([]string{}, args...), "ps", "-q")
-		if config.Service != "" {
-			ps = append(ps, config.Service)
 		}
 		out, err := runDocker(ctx, host, root, ps...)
 		if err != nil {
@@ -191,6 +192,10 @@ func startDevcontainer(ctx context.Context, host string, config workspace.Devcon
 		id := devcontainerFirstLine(out)
 		if id == "" {
 			return "", "", fmt.Errorf("Compose 已启动，但没有找到服务容器")
+		}
+		created := strings.TrimSpace(before) == ""
+		if err := runDevcontainerSetup(ctx, host, root, id, folder, config, created); err != nil {
+			return "", "", err
 		}
 		return id, folder, nil
 	}
@@ -222,6 +227,7 @@ func startDevcontainer(ctx context.Context, host string, config workspace.Devcon
 		return "", "", err
 	}
 	id := devcontainerFirstLine(existing)
+	created := id == ""
 	if id != "" {
 		if _, err := runDocker(ctx, host, root, "start", id); err != nil {
 			return "", "", err
@@ -245,25 +251,68 @@ func startDevcontainer(ctx context.Context, host string, config workspace.Devcon
 			return "", "", err
 		}
 	}
+	if err := runDevcontainerSetup(ctx, host, root, id, folder, config, created); err != nil {
+		return "", "", err
+	}
 	return id, folder, nil
+}
+
+// runDevcontainerSetup runs the commands a devcontainer asks for: the
+// postStart ones every time, and the postCreate ones when the container was
+// just made. The variables of the config are filled in first.
+func runDevcontainerSetup(ctx context.Context, host, root, id, folder string, config workspace.Devcontainer, created bool) error {
+	commands := append([]string{}, config.PostStart...)
+	if created {
+		commands = append(append([]string{}, config.PostCreate...), commands...)
+	}
+	if len(commands) == 0 {
+		return nil
+	}
+	workdir := folder
+	if _, err := runDocker(ctx, host, root, "exec", id, "test", "-d", workdir); err != nil {
+		workdir = "/"
+	}
+	for _, command := range commands {
+		command = config.Expand(command, root, folder)
+		if _, err := runDocker(ctx, host, root, "exec", "-w", workdir, id, "/bin/sh", "-lc", command); err != nil {
+			return fmt.Errorf("Dev Container 初始化命令失败：%w", err)
+		}
+	}
+	return nil
 }
 
 func runDevcontainerContainer(ctx context.Context, host, root, name, slug, folder, image string, config workspace.Devcontainer, keepAlive bool) (string, error) {
 	args := []string{
 		"run", "-d", "--name", name,
 		"-l", "vael.devcontainer=" + slug,
-		"-v", root + ":" + folder,
 		"-w", folder,
 	}
-	keys := make([]string, 0, len(config.ContainerEnv))
-	for key := range config.ContainerEnv {
+	if config.WorkspaceMount != "" {
+		args = append(args, "--mount", config.Expand(config.WorkspaceMount, root, folder))
+	} else {
+		args = append(args, "-v", root+":"+folder)
+	}
+	for _, mount := range config.Mounts {
+		args = append(args, "--mount", config.Expand(mount, root, folder))
+	}
+	env := map[string]string{}
+	for key, value := range config.ContainerEnv {
+		env[key] = value
+	}
+	for key, value := range config.RemoteEnv {
+		env[key] = value
+	}
+	keys := make([]string, 0, len(env))
+	for key := range env {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		args = append(args, "-e", key+"="+config.ContainerEnv[key])
+		args = append(args, "-e", key+"="+env[key])
 	}
-	args = append(args, config.RunArgs...)
+	for _, argument := range config.RunArgs {
+		args = append(args, config.Expand(argument, root, folder))
+	}
 	if keepAlive {
 		args = append(args, "--entrypoint", "/bin/sh")
 	}

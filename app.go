@@ -114,6 +114,9 @@ type app struct {
 	connectionPrompt                 *core.Connection
 	connecting                       bool
 	connectionPort                   string
+	connectionStep                   string
+	connectionFail                   string
+	connectionPick                   string
 	dockerContainers                 []core.DockerContainer
 	dockerContainersHost             string
 	dockerContainersLoading          bool
@@ -124,6 +127,7 @@ type app struct {
 	forwardLocal, forwardRemote      string
 	forwardHost                      string
 	pendingForwardPorts              []int
+	pendingForwards                  []workspace.PortForward
 	devcontainerPrompt               *devcontainerPrompt
 	reconnectAttempt                 int
 	reconnectOff                     bool
@@ -145,6 +149,7 @@ type app struct {
 	remoteProjectPicker              *remoteProjectPicker
 	clonePrompt                      *clonePrompt
 	branchMenuOpen                   bool
+	worktreeMenuOpen                 bool
 	branchLocalOpen                  bool
 	branchRemoteOpen                 bool
 	branchQuery                      string
@@ -242,7 +247,9 @@ type app struct {
 	worktrees                        []workspace.Worktree
 	worktreesLoading                 bool
 	worktreesError                   string
-	worktreeBranchInput              string
+	worktreePrompt                   *worktreePrompt
+	worktreeLocation                 string
+	worktreeChanges                  map[string]int
 	gitError                         string
 	branches                         []string
 	branchesLoading                  bool
@@ -600,6 +607,7 @@ func (a *app) openProjectInEnvironment(root string, remote bool, discard ...bool
 	backend := core.NewLocal()
 	go func() {
 		info, err := backend.Stat(ctx, root)
+		environment, _ := backend.Info(ctx)
 		a.update(func() {
 			if version != a.connectionVersion {
 				_ = backend.Close()
@@ -620,6 +628,7 @@ func (a *app) openProjectInEnvironment(root string, remote bool, discard ...bool
 				return
 			}
 			a.useProject(backend, nil, info.Path)
+			a.environmentInfo = environment
 		})
 	}()
 }
@@ -628,7 +637,13 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 		a.debug.stop()
 	}
 	a.resetProjectRequests()
-	if a.backend != nil {
+	// The language servers of the project before do not serve the files
+	// of the one that opens; they are stopped while their core is still
+	// the current one.
+	a.stopLSP()
+	// The core is reused when the project changes within the same
+	// environment; only a core of another environment is closed.
+	if a.backend != nil && a.backend != backend {
 		_ = a.backend.Close()
 	}
 	a.backend, a.connection = backend, connection
@@ -666,6 +681,9 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.forgetFileStamps()
 	a.repo, a.refreshing, a.gitBusy = nil, false, false
 	a.worktrees, a.worktreesLoading, a.worktreesError = nil, false, ""
+	a.worktreeChanges = nil
+	a.worktreeMenuOpen = false
+	a.worktreePrompt = nil
 	a.cancelReconnectTimer()
 	a.branches, a.commits, a.branchOpen = nil, nil, false
 	a.commitMore, a.commitQuery = false, ""
@@ -692,9 +710,11 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.refreshDAPToolStates()
 	a.refreshRegistryTools()
 	a.refreshGit()
+	a.loadWorktrees()
 	a.refreshIndex()
 	a.rememberEnvironment()
 	a.applyPendingForwards()
+	a.restoreForwards()
 	a.watchBackend(backend)
 	go a.watchFiles(a.projectCtx, backend)
 	if a.pendingSession != nil {
@@ -1048,6 +1068,9 @@ func (a *app) gitAction(fn func() error) {
 			a.gitBusy = false
 			a.report(err)
 			a.refreshGit()
+			// A checkout or a worktree removal changes which branch each
+			// worktree has, and the menus read that.
+			a.loadWorktrees()
 			a.refreshGitOperation()
 			if a.bottomTab == "worktrees" {
 				a.worktreesLoading = false

@@ -76,13 +76,14 @@ func (a *app) compareView(c *ui.Context, p palette) {
 			input := ui.TextInput(c, &a.compareQuery).FillWidth().
 				Placeholder("输入分支名…").Label("比较分支").AutoFocus()
 			state := ui.ListState{
-				Selected: &a.compareSelected,
-				Key:      func(i int) any { return matches[i] },
-				Label:    func(i int) string { return matches[i] },
+				Selected:   &a.compareSelected,
+				KeepAccent: true,
+				Key:        func(i int) any { return matches[i] },
+				Label:      func(i int) string { return matches[i] },
 			}
 			list := ui.List(c, &state, len(matches), func(i int) {
 				name := matches[i]
-				b := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(name)
+				b := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(name)
 				if name == matches[a.compareSelected] {
 					b.Background(p.selected)
 				} else if b.Hovered() {
@@ -92,7 +93,7 @@ func (a *app) compareView(c *ui.Context, p palette) {
 					ui.Icon(c, branchIcon).Size(11, 11).TextColor(p.muted)
 					ui.Text(c, name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
 				})
-				if b.Clicked() {
+				if b.RowClicked() {
 					a.compareOpen = false
 					a.openCompare(name)
 				}

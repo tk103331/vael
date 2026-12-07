@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"vael/internal/core"
 	"vael/internal/workspace"
 )
 
@@ -67,7 +68,7 @@ func (a *app) projectBadge(root string) (string, ui.Color, bool) {
 // projectBadgeView draws the badge of a project, or a folder when its
 // language is not known.
 func (a *app) projectBadgeView(c *ui.Context, p palette, root string) {
-	text, color, ok := a.projectBadge(root)
+	text, color, ok := a.projectBadge(a.badgeRoot(root))
 	if !ok {
 		ui.Icon(c, folderIcon).Size(14, 14).TextColor(p.accent)
 		return
@@ -103,10 +104,7 @@ func menuHeader(c *ui.Context, p palette, text string) {
 
 // projectRow is a project of the switcher: its badge, name and path.
 func (a *app) projectRow(c *ui.Context, p palette, e workspace.Environment, current bool) {
-	name := filepath.Base(e.Root)
-	if name == "." || name == string(filepath.Separator) || name == "" {
-		name = e.Root
-	}
+	name := a.projectRowName(e, current)
 	detail := e.Root
 	if e.Kind != "" {
 		detail = strings.ToUpper(e.Kind) + " · " + e.Target + " · " + e.Root
@@ -132,12 +130,124 @@ func (a *app) projectRow(c *ui.Context, p palette, e workspace.Environment, curr
 			return
 		}
 		a.projectMenuOpen = false
-		if e.Kind != "" {
-			a.openEnvironment(e)
-		} else {
-			a.openProjectLocal(e.Root)
+		a.openProjectAt(e.Root, e)
+	}
+}
+
+// projectRowName is what the switcher calls a project: the repository and
+// its worktree when the project is one of its worktrees, so that a worktree
+// keeps the name of the project it belongs to.
+func (a *app) projectRowName(e workspace.Environment, current bool) string {
+	if current && a.root != "" {
+		if name, ok := a.linkedWorktreeName(); ok {
+			return a.repoName() + " · " + name
 		}
 	}
+	if name, ok := worktreeProjectName(e.Root); ok {
+		return name
+	}
+	name := filepath.Base(e.Root)
+	if name == "." || name == string(filepath.Separator) || name == "" {
+		name = e.Root
+	}
+	return name
+}
+
+// badgeRoot is the root whose name the badge of a project uses: the main
+// worktree of its repository, so that every worktree keeps the same badge.
+func (a *app) badgeRoot(root string) string {
+	if a.root != "" && filepath.Clean(root) == filepath.Clean(a.root) && len(a.worktrees) > 0 {
+		return a.worktrees[0].Path
+	}
+	if name, ok := worktreeProjectName(root); ok {
+		return name
+	}
+	return root
+}
+
+// isCurrentWorktree tells whether a folder is a worktree of the repository
+// the project is open in, which the worktree switcher already offers.
+func (a *app) isCurrentWorktree(root string) bool {
+	for _, worktree := range a.worktrees {
+		if filepath.Clean(worktree.Path) == filepath.Clean(root) {
+			return true
+		}
+	}
+	return false
+}
+
+// recentProjects are the projects opened lately, without the worktrees of
+// the one that is open: the worktree switcher offers those.
+func (a *app) recentProjects(limit int) []workspace.Environment {
+	recent := make([]workspace.Environment, 0, len(a.environments.Recent))
+	current := a.currentEnvironment()
+	for _, e := range a.environments.Recent {
+		if a.root != "" && e.Key() == current.Key() {
+			continue
+		}
+		if a.isCurrentWorktree(e.Root) {
+			continue
+		}
+		recent = append(recent, e)
+		if len(recent) == limit {
+			break
+		}
+	}
+	return recent
+}
+
+// sameEnvironment tells whether a saved environment is the one the project
+// is open in, so that opening another folder in it needs no new core.
+func (a *app) sameEnvironment(e workspace.Environment) bool {
+	current := a.currentEnvironment()
+	if e.Kind != current.Kind {
+		return false
+	}
+	if e.Kind == "" {
+		return true
+	}
+	return e.Target == current.Target && e.DockerHost == current.DockerHost &&
+		e.Auth == current.Auth && e.KeyPath == current.KeyPath && e.Port == current.Port &&
+		e.Binary == current.Binary
+}
+
+// openProjectAt opens a folder in the environment it belongs to, reusing
+// the core that is connected when that is the same environment. Switching
+// between the worktrees of a repository then needs no reconnect.
+func (a *app) openProjectAt(root string, e workspace.Environment) {
+	if root == "" || (a.root != "" && filepath.Clean(root) == filepath.Clean(a.root)) {
+		return
+	}
+	if a.dirty() {
+		a.confirm = &confirmation{
+			title:   "切换项目？",
+			message: "切换会关闭当前文件并丢弃未保存的修改。",
+			action:  func() { a.openProjectAtForced(root, e) },
+		}
+		return
+	}
+	a.openProjectAtForced(root, e)
+}
+
+func (a *app) openProjectAtForced(root string, e workspace.Environment) {
+	if a.sameEnvironment(e) && a.backend != nil && !a.disconnected {
+		connection := a.connection
+		if connection != nil {
+			copied := *connection
+			copied.Root = root
+			connection = &copied
+		}
+		a.useProject(a.backend, connection, root)
+		return
+	}
+	if e.Kind != "" {
+		a.connectEnvironment(core.Connection{
+			Kind: e.Kind, Target: e.Target, Root: root, Binary: e.Binary,
+			Auth: e.Auth, KeyPath: e.KeyPath, DockerHost: e.DockerHost, Port: e.Port,
+		}, true)
+		return
+	}
+	a.openProjectLocal(root, true)
 }
 
 // projectMenu is the switcher of projects, as an IDE's: the ways to open
@@ -164,16 +274,7 @@ func (a *app) projectMenu(c *ui.Context, p palette) {
 		} else {
 			ui.Text(c, "还没有打开项目").FontSize(11).TextColor(p.muted).Padding(6, 6, 3, 6)
 		}
-		recent := make([]workspace.Environment, 0, len(a.environments.Recent))
-		for _, e := range a.environments.Recent {
-			if a.root != "" && e.Key() == current.Key() {
-				continue
-			}
-			recent = append(recent, e)
-			if len(recent) == 6 {
-				break
-			}
-		}
+		recent := a.recentProjects(6)
 		if len(recent) > 0 {
 			ui.Divider(c)
 			menuHeader(c, p, "最近的项目")

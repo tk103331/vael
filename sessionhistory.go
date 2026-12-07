@@ -253,7 +253,19 @@ func (a *app) importAgentSession(session acpSessionInfo) {
 	meta.UpdatedAt = session.UpdatedAt
 	a.setChatMeta(session.SessionID, meta, agent)
 	a.agentSessions = a.managedChatSessions(a.agentAvailableSessions)
+	sortSessions(a.agentSessions)
 	a.agentImportOpen = false
+}
+
+// sortSessions puts the newest conversation first; sessions of the same
+// moment keep one order, as the list behind them is a map.
+func sortSessions(sessions []acpSessionInfo) {
+	sort.SliceStable(sessions, func(i, j int) bool {
+		if sessions[i].UpdatedAt != sessions[j].UpdatedAt {
+			return sessions[i].UpdatedAt > sessions[j].UpdatedAt
+		}
+		return sessions[i].SessionID < sessions[j].SessionID
+	})
 }
 
 // agentHistoryHeader is one group of the history list.
@@ -371,9 +383,7 @@ func (a *app) loadAgentSessions() {
 			}
 			a.agentAvailableSessions = sessions
 			imported := a.managedChatSessions(sessions)
-			sort.SliceStable(imported, func(i, j int) bool {
-				return imported[i].UpdatedAt > imported[j].UpdatedAt
-			})
+			sortSessions(imported)
 			a.agentSessions = imported
 		})
 	}()

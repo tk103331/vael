@@ -331,6 +331,7 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 	}
 	state := &a.agentCompletionList
 	state.Selected = &a.agentMentionSelected
+	state.KeepAccent = true
 	state.Key = func(i int) any { return candidates[i].insert }
 	state.Label = func(i int) string { return candidates[i].label }
 	popup := ui.Popover(c, input, &a.agentMentionOpen, func() {
@@ -342,7 +343,7 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 			} else if candidate.ref != nil && candidate.ref.Kind == "dir" {
 				icon, color = folderIcon, p.accent
 			}
-			row := ui.ButtonBase(c).FillWidth().Height(24).Padding(0, 8).Gap(7).Radius(4).
+			row := ui.Row(c).FillWidth().Height(24).Padding(0, 8).Gap(7).Radius(4).
 				AlignItems(ui.Center).Label("插入 " + candidate.label)
 			if i == a.agentMentionSelected {
 				row.Background(p.selected)
@@ -354,7 +355,7 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 				ui.Text(c, candidate.label).FontSize(11).TextColor(p.text).Grow(1).
 					MinWidth(0).SingleLine().Ellipsis("…")
 			})
-			if row.Clicked() {
+			if row.RowClicked() {
 				a.agentMentionSelected = i
 				a.chooseAgentCandidate(candidate)
 			}

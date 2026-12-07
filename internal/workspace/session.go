@@ -25,9 +25,20 @@ type DebugBreakpoint struct {
 	Disabled                                  bool
 }
 
+// PortForward is a port of a remote or container environment that is
+// carried to this machine: its local port, and where it goes in the
+// environment the project is open in.
+type PortForward struct {
+	Root, Kind, Target, DockerHost string
+	LocalPort                      int
+	RemoteHost                     string
+	RemotePort                     int
+}
+
 type Session struct {
 	ConnectionKind, Target, Binary string
 	ConnectionAuth, KeyPath        string
+	ConnectionProxyJump            string
 	DockerHost                     string
 	Port                           int
 	Root                           string
@@ -43,6 +54,9 @@ type Session struct {
 	Section                        string
 	FontSize                       float32
 	Recent                         []string
+	// Forwards are the ports of the environment carried to this machine,
+	// restored when the project opens again.
+	Forwards []PortForward
 	// SearchPath is the path filter of the last project search, and
 	// SavedSearches the queries kept from it.
 	SearchPath    string
@@ -81,10 +95,13 @@ type Session struct {
 	// finished a turn while the window was not in front.
 	NoNotify              bool
 	AgentIsolatedWorktree bool
-	DebugBreakpoints      []DebugBreakpoint
-	DebugWatches          []string
-	DebugExceptionState   map[string]bool
-	ShowDebugValues       *bool
+	// WorktreeLocation is the folder new worktrees are made in, as the
+	// user chose it last.
+	WorktreeLocation    string
+	DebugBreakpoints    []DebugBreakpoint
+	DebugWatches        []string
+	DebugExceptionState map[string]bool
+	ShowDebugValues     *bool
 }
 
 func SessionPath() (string, error) {

@@ -1274,7 +1274,7 @@ func (a *app) stopLSP() {
 	for _, session := range a.lsps {
 		session.stop()
 	}
-	a.lsps = nil
+	a.lsps = map[string]*lspSession{}
 }
 
 var _ = normalizeURI

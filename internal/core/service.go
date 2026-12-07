@@ -14,6 +14,7 @@ import (
 
 type Info struct {
 	Protocol int
+	Version  string
 	Home     string
 	OS       string
 	Arch     string
@@ -85,7 +86,7 @@ func (Service) Handle(ctx context.Context, method string, raw json.RawMessage) (
 	switch method {
 	case "info":
 		home, err := os.UserHomeDir()
-		return Info{Protocol: ProtocolVersion, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Features: []string{
+		return Info{Protocol: ProtocolVersion, Version: Version, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Features: []string{
 			FeatureWatch, FeatureStreamRun, FeatureReplace, FeatureSymbols, FeatureClone, FeatureLSP, FeatureDAP, FeatureReadBytes, FeatureWriteBytes, FeatureSearchOptions, FeatureForward,
 		}}, err
 	case "stat":

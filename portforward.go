@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"vael/internal/workspace"
 )
 
 // portForward carries a port of the environment to the local machine: a
@@ -125,6 +126,44 @@ func (a *app) applyPendingForwards() {
 			return
 		}
 	}
+}
+
+// restoreForwards brings back the ports a saved session carried to this
+// machine, when the same project opens in the same environment. A port
+// taken by another program is left out, without a word.
+func (a *app) restoreForwards() {
+	pending := a.pendingForwards
+	a.pendingForwards = nil
+	if a.connection == nil || a.backend == nil {
+		return
+	}
+	for _, spec := range pending {
+		if spec.RemotePort <= 0 || !sameRoot(spec.Root, a.root) {
+			continue
+		}
+		if spec.Kind != a.connection.Kind || spec.Target != a.connection.Target ||
+			spec.DockerHost != a.connection.DockerHost {
+			continue
+		}
+		if a.forwardExists(spec) {
+			continue
+		}
+		_ = a.addPortForward(spec.LocalPort, spec.RemoteHost, spec.RemotePort)
+	}
+}
+
+func (a *app) forwardExists(spec workspace.PortForward) bool {
+	for _, forward := range a.forwards {
+		if forward.LocalPort == spec.LocalPort && forward.RemotePort == spec.RemotePort &&
+			forward.RemoteHost == spec.RemoteHost {
+			return true
+		}
+	}
+	return false
+}
+
+func sameRoot(a, b string) bool {
+	return strings.TrimSuffix(strings.TrimSpace(a), "/") == strings.TrimSuffix(strings.TrimSpace(b), "/")
 }
 
 func (a *app) portForwardView(c *ui.Context, p palette) {

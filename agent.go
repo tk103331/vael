@@ -105,7 +105,7 @@ func (a *app) startAgent() {
 		agentLine{Kind: "note", Text: "启动 " + chosen.Name + "…"})
 	name, command, projectRoot := chosen.Name, chosen.Command, a.root
 	worktreeBackend := a.backend
-	worktreePath, worktreeBranch := tab.worktreePath, tab.worktreeBranch
+	worktreePath, worktreeBranch, worktreeBase := tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
 	if tab.isolated && tab.worktreePath == "" {
 		a.agentStatus = "正在创建隔离 worktree…"
 	}
@@ -115,7 +115,7 @@ func (a *app) startAgent() {
 		if tab.isolated {
 			if worktreePath == "" {
 				var worktreeErr error
-				worktreePath, worktreeBranch, worktreeErr = createAgentWorktree(ctx, worktreeBackend, projectRoot, tab.id)
+				worktreePath, worktreeBranch, worktreeBase, worktreeErr = createAgentWorktree(ctx, worktreeBackend, projectRoot, tab.id)
 				if worktreeErr != nil {
 					a.update(func() {
 						if run == a.agentRun {
@@ -129,7 +129,7 @@ func (a *app) startAgent() {
 			}
 			cwd = worktreePath
 			a.update(func() {
-				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot = worktreePath, worktreeBranch, projectRoot
+				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if a.bottomTab == "worktrees" {
 					a.worktreesLoading = false
 					a.loadWorktrees()
@@ -224,7 +224,7 @@ func (a *app) startAgent() {
 				a.markChatCreated(session.SessionID, name)
 				if tab.worktreePath != "" {
 					meta := a.chatMetaOf(session.SessionID, name)
-					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot = tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot
+					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase
 					a.setChatMeta(session.SessionID, meta, name)
 				}
 				a.agentCanLoad = init.AgentCapabilities.LoadSession
@@ -395,10 +395,10 @@ func (a *app) removeChatWorktree(tab *chatTab) {
 				a.message, a.messageKind = "移除 worktree 失败："+err.Error(), "error"
 				return
 			}
-			tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.isolated = "", "", "", false
+			tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase, tab.isolated = "", "", "", "", false
 			if tab.state.session != "" {
 				meta := a.chatMetaOf(tab.state.session, tab.agent)
-				meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot = "", "", ""
+				meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = "", "", "", ""
 				a.setChatMeta(tab.state.session, meta, tab.agent)
 			}
 			a.message, a.messageKind = "隔离 worktree 已移除；分支仍保留。", "success"
@@ -1324,7 +1324,7 @@ func (a *app) restartAgentSession() {
 	a.agentRun++
 	conn, projectRoot := a.agentConn, a.root
 	backend, tab := a.backend, tab
-	worktreePath, worktreeBranch := tab.worktreePath, tab.worktreeBranch
+	worktreePath, worktreeBranch, worktreeBase := tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
 	connection := a.connection
 	run := a.agentRun
 	a.agentSession = ""
@@ -1337,7 +1337,7 @@ func (a *app) restartAgentSession() {
 		if tab.isolated {
 			if worktreePath == "" {
 				var worktreeErr error
-				worktreePath, worktreeBranch, worktreeErr = createAgentWorktree(ctx, backend, projectRoot, tab.id)
+				worktreePath, worktreeBranch, worktreeBase, worktreeErr = createAgentWorktree(ctx, backend, projectRoot, tab.id)
 				if worktreeErr != nil {
 					a.update(func() {
 						if run == a.agentRun && a.agentConn == conn {
@@ -1350,7 +1350,7 @@ func (a *app) restartAgentSession() {
 			}
 			cwd = worktreePath
 			a.update(func() {
-				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot = worktreePath, worktreeBranch, projectRoot
+				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if a.bottomTab == "worktrees" {
 					a.worktreesLoading = false
 					a.loadWorktrees()
@@ -1379,7 +1379,7 @@ func (a *app) restartAgentSession() {
 				return
 			}
 			a.chatWithTab(tab, func() {
-				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot = worktreePath, worktreeBranch, projectRoot
+				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if worktreePath != "" && a.bottomTab == "worktrees" {
 					a.worktreesLoading = false
 					a.loadWorktrees()
@@ -1388,7 +1388,7 @@ func (a *app) restartAgentSession() {
 				a.markChatCreated(session.SessionID, a.chosenAgentName())
 				if worktreePath != "" {
 					meta := a.chatMetaOf(session.SessionID, a.chosenAgentName())
-					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot = worktreePath, worktreeBranch, projectRoot
+					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 					a.setChatMeta(session.SessionID, meta, a.chosenAgentName())
 				}
 				a.agentConfig = session.ConfigOptions

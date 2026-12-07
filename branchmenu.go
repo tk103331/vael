@@ -21,6 +21,11 @@ func (a *app) branchMenu(c *ui.Context, p palette) {
 	if a.repo == nil {
 		return
 	}
+	// Which branch each worktree has decides whether a branch can be
+	// checked out here, so the list is read with the menu.
+	if len(a.worktrees) == 0 && !a.worktreesLoading && a.worktreesError == "" {
+		a.loadWorktrees()
+	}
 	ui.Column(c).Width(420).Padding(4).Gap(1).Children(func() {
 		input := ui.TextInput(c, &a.branchQuery).FillWidth().Height(26).Padding(2, 6).Placeholder("搜索分支与操作…").Label("搜索分支").AutoFocus()
 		query := strings.ToLower(strings.TrimSpace(a.branchQuery))
@@ -130,8 +135,10 @@ func (a *app) branchSection(c *ui.Context, p palette, label string, open *bool, 
 }
 
 // branchRow is a branch of the switcher: the one that is checked out has
-// a star, and its upstream with how far it is ahead and behind.
+// a star, and its upstream with how far it is ahead and behind. A branch
+// that another worktree has checked out opens that worktree.
 func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, rowKey string) {
+	worktree, inWorktree := a.worktreeOfBranch(name)
 	ui.Row(c).FillWidth().Height(26).Gap(2).Children(func() {
 		b := ui.ButtonBase(c).Grow(1).FillHeight().Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(name)
 		if current {
@@ -146,6 +153,9 @@ func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, row
 				ui.Box(c).Width(12)
 			}
 			ui.Text(c, name).FontSize(11.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
+			if inWorktree {
+				ui.Icon(c, branchIcon).Size(10, 10).Shrink(0).TextColor(p.muted)
+			}
 			if current {
 				if a.upstream != "" {
 					ui.Text(c, a.upstream).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
@@ -158,6 +168,9 @@ func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, row
 				}
 			}
 		})
+		if inWorktree {
+			b.Tooltip("已在 Worktree 中检出：点击打开 " + worktree.Path)
+		}
 		if b.Clicked() {
 			a.branchMenuOpen = false
 			if !current {
@@ -232,10 +245,17 @@ func (a *app) branchActionsButton(c *ui.Context, p palette, name string, remote,
 				return
 			}
 			if !current {
-				menuRow(c, p, branchIcon, "切换到此分支", "", func() {
-					a.branchActionKey, a.branchMenuOpen = "", false
-					a.switchBranch(name)
-				})
+				if worktree, inWorktree := a.worktreeOfBranch(name); inWorktree {
+					menuRow(c, p, branchIcon, "打开所在 Worktree", shortPath(worktree.Path), func() {
+						a.branchActionKey, a.branchMenuOpen = "", false
+						a.switchWorktree(worktree)
+					})
+				} else {
+					menuRow(c, p, branchIcon, "切换到此分支", "", func() {
+						a.branchActionKey, a.branchMenuOpen = "", false
+						a.switchBranch(name)
+					})
+				}
 				menuRow(c, p, gitIcon, "合并到当前分支", name, func() {
 					a.branchActionKey, a.branchMenuOpen = "", false
 					a.runGitOperation("merge", name)

@@ -118,12 +118,18 @@ func (a *app) noteRecentBranch(name string) {
 	}
 }
 
-// switchBranch checks out another branch of the repository.
+// switchBranch checks out another branch of the repository. When another
+// worktree has it checked out, its worktree opens instead: Git refuses the
+// same branch in two places.
 func (a *app) switchBranch(name string) {
 	if a.repo == nil || strings.TrimSpace(name) == "" {
 		return
 	}
 	name = strings.TrimSpace(name)
+	if worktree, ok := a.worktreeOfBranch(name); ok {
+		a.switchWorktree(worktree)
+		return
+	}
 	root := a.repo.Root
 	a.noteRecentBranch(name)
 	a.gitAction(func() error {

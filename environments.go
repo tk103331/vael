@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ func (a *app) currentEnvironment() workspace.Environment {
 		e.Auth = a.connection.Auth
 		e.KeyPath = a.connection.KeyPath
 		e.DockerHost = a.connection.DockerHost
+		e.ProxyJump = a.connection.ProxyJump
 		e.Port = a.connection.Port
 	}
 	return e
@@ -40,7 +42,7 @@ func (a *app) saveConnectionProfile(c core.Connection) {
 		return
 	}
 	e := workspace.Environment{Name: a.profileName, Kind: c.Kind, Target: c.Target, Root: c.Root, Binary: c.Binary,
-		Auth: c.Auth, KeyPath: c.KeyPath, DockerHost: c.DockerHost}
+		Auth: c.Auth, KeyPath: c.KeyPath, DockerHost: c.DockerHost, ProxyJump: c.ProxyJump}
 	e.Port = c.Port
 	if err := a.environments.SaveProfile(e); err != nil {
 		a.report(err)
@@ -55,7 +57,7 @@ func (a *app) openEnvironment(e workspace.Environment) {
 		return
 	}
 	a.connectEnvironment(core.Connection{Kind: e.Kind, Target: e.Target, Root: e.Root, Binary: e.Binary,
-		Auth: e.Auth, KeyPath: e.KeyPath, DockerHost: e.DockerHost, Port: e.Port})
+		Auth: e.Auth, KeyPath: e.KeyPath, DockerHost: e.DockerHost, ProxyJump: e.ProxyJump, Port: e.Port})
 }
 
 // environmentMenu is the dropdown of the title bar's environment button: the
@@ -89,22 +91,36 @@ func (a *app) environmentMenu(c *ui.Context, p palette) {
 		if len(a.environments.Profiles) > 0 {
 			ui.Divider(c).Margin(4, 0)
 		}
+		currentKey := a.currentEnvironment().Key()
 		for _, profile := range a.environments.Profiles {
 			profile := profile
+			current := profile.Key() == currentKey
 			b := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).Gap(8).Radius(5).AlignItems(ui.Center).Label(profile.Label())
-			if b.Hovered() {
+			if current {
+				b.Background(p.selected)
+			} else if b.Hovered() {
 				b.Background(p.edge)
 			}
 			b.Children(func() {
 				environmentMark(c, profile.Kind, 14, p)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, profile.Label()).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
+					title := profile.Label()
+					if current {
+						title += " · 当前"
+					}
+					ui.Text(c, title).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
 					detail := "本地"
 					if profile.Kind != "" {
 						detail = strings.ToUpper(profile.Kind) + " · " + profile.Target
 					}
+					if profile.Root != "" && profile.Root != "/" {
+						detail += " · " + shortPath(profile.Root)
+					}
 					ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
 				})
+				if current {
+					ui.Icon(c, checkIcon).Size(12, 12).TextColor(p.accent)
+				}
 			})
 			if b.Clicked() {
 				a.envMenuOpen = false
@@ -153,10 +169,15 @@ func (a *app) environmentsSettings(c *ui.Context, p palette) {
 		ui.Text(c, "SSH、WSL 或 Docker：核心在目标环境里运行，文件、命令与终端都在那边。").
 			FontSize(10.5).TextColor(p.muted)
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "已保存的环境").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
+			ui.Textf(c, "已保存的环境 · %d", len(a.environments.Profiles)).
+				FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
 			if quiet(c, "新建连接…", false, p) {
 				a.settingsOpen = false
 				a.showConnectionPrompt()
+			}
+			if quiet(c, "Dev Container…", false, p) {
+				a.settingsOpen = false
+				a.chooseDevcontainer()
 			}
 		})
 		if len(a.environments.Profiles) == 0 {
@@ -167,6 +188,9 @@ func (a *app) environmentsSettings(c *ui.Context, p palette) {
 			profile := profile
 			ui.Row(c).FillWidth().Gap(4).Children(func() {
 				a.environmentRow(c, p, profile)
+				if quiet(c, "复制", false, p) {
+					a.duplicateEnvironment(profile)
+				}
 				if quiet(c, "编辑", false, p) {
 					if profile.Kind == "" {
 						a.message = "本地项目可直接从列表打开。"
@@ -177,6 +201,7 @@ func (a *app) environmentsSettings(c *ui.Context, p palette) {
 							Kind: profile.Kind, Target: profile.Target,
 							Root: profile.Root, Binary: profile.Binary,
 							Auth: profile.Auth, KeyPath: profile.KeyPath, DockerHost: profile.DockerHost, Port: profile.Port,
+							ProxyJump: profile.ProxyJump,
 						}
 						a.connectionPort = ""
 						if profile.Port > 0 {
@@ -245,4 +270,33 @@ func (a *app) environmentRow(c *ui.Context, p palette, e workspace.Environment) 
 	if b.Clicked() {
 		a.openEnvironment(e)
 	}
+}
+
+// duplicateEnvironment saves a copy of a profile, with a name of its own.
+func (a *app) duplicateEnvironment(profile workspace.Environment) {
+	base := strings.TrimSpace(profile.Name)
+	if base == "" {
+		base = profile.Label()
+	}
+	name := base + " 副本"
+	for i := 2; ; i++ {
+		taken := false
+		for _, old := range a.environments.Profiles {
+			if old.Name == name {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			break
+		}
+		name = fmt.Sprintf("%s 副本 %d", base, i)
+	}
+	profile.Name = name
+	if err := a.environments.SaveProfile(profile); err != nil {
+		a.report(err)
+		return
+	}
+	a.saveEnvironments()
+	a.message, a.messageKind = "环境已复制为“"+name+"”。", "success"
 }

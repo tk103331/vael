@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +24,7 @@ type chatTab struct {
 	worktreePath   string
 	worktreeBranch string
 	worktreeRoot   string
+	worktreeBase   string
 	// titled says the title is the session's own, from the agent or from
 	// the user's rename; the panel then leaves it alone.
 	titled bool
@@ -351,6 +354,7 @@ func (a *app) chatClose(i int) {
 	if i < 0 || i >= len(a.chatTabs) {
 		return
 	}
+	tab := a.chatTabs[i]
 	a.chatSave()
 	a.chatTabs = append(a.chatTabs[:i], a.chatTabs[i+1:]...)
 	if len(a.chatTabs) == 0 {
@@ -358,6 +362,7 @@ func (a *app) chatClose(i int) {
 		a.stopAgent()
 		a.rightPanel = false
 		a.agentPanelActive = false
+		a.cleanupChatWorktree(tab)
 		return
 	}
 	if a.chatSel >= len(a.chatTabs) {
@@ -368,6 +373,76 @@ func (a *app) chatClose(i int) {
 	} else {
 		a.chatSave()
 	}
+	a.cleanupChatWorktree(tab)
+}
+
+// cleanupChatWorktree removes the worktree an agent session made when the
+// session is closed and the worktree holds nothing, and keeps it, with its
+// branch, when there are changes or commits to lose.
+func (a *app) cleanupChatWorktree(tab *chatTab) {
+	if tab == nil || tab.worktreePath == "" || tab.worktreeBase == "" {
+		return
+	}
+	if filepath.Clean(tab.worktreePath) == filepath.Clean(a.root) {
+		return
+	}
+	if tab.state.session != "" && tab.state.session == a.agentSession && a.agentConn != nil {
+		a.message, a.messageKind = "Agent 仍在运行，Worktree 保留："+shortPath(tab.worktreePath)+"。", "info"
+		return
+	}
+	backend := a.backend
+	if backend == nil {
+		return
+	}
+	root, path, branch, base := tab.worktreeRoot, tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
+	if root == "" {
+		root = a.root
+	}
+	session, agent := tab.state.session, tab.agent
+	generation := a.generation
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		clean := true
+		if status, err := backend.Git(ctx, path, "status", "--porcelain"); err != nil || strings.TrimSpace(status) != "" {
+			clean = false
+		}
+		if clean {
+			out, err := backend.Git(ctx, path, "rev-list", "--count", base+"..HEAD")
+			if err != nil {
+				clean = false
+			} else if count := strings.TrimSpace(out); count != "0" && count != "" {
+				clean = false
+			}
+		}
+		removed := false
+		if clean {
+			if _, err := backend.Git(ctx, root, "worktree", "remove", path); err == nil {
+				removed = true
+				if strings.HasPrefix(branch, "vael/") {
+					_, _ = backend.Git(ctx, root, "branch", "-D", "--", branch)
+				}
+			}
+		}
+		a.update(func() {
+			if generation != a.generation {
+				return
+			}
+			if removed {
+				if session != "" {
+					meta := a.chatMetaOf(session, agent)
+					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = "", "", "", ""
+					a.setChatMeta(session, meta, agent)
+				}
+				a.message, a.messageKind = "Agent Worktree 已清理。", "success"
+				if a.bottomTab == "worktrees" {
+					a.loadWorktrees()
+				}
+				return
+			}
+			a.message, a.messageKind = "Agent Worktree 保留："+shortPath(path)+"（有未提交更改或新提交）。", "info"
+		})
+	}()
 }
 
 // chatWithSession runs an answer for a session in the tab it belongs to,

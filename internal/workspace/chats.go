@@ -18,6 +18,7 @@ type Chat struct {
 	WorktreePath   string `json:"worktreePath,omitempty"`
 	WorktreeBranch string `json:"worktreeBranch,omitempty"`
 	WorktreeRoot   string `json:"worktreeRoot,omitempty"`
+	WorktreeBase   string `json:"worktreeBase,omitempty"`
 }
 
 // Chats are the conversations of the agent, by the session ID the agent

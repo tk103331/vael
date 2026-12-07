@@ -366,6 +366,7 @@ func (a *app) themeMenu(c *ui.Context, p palette) {
 			} else {
 				state := &a.themeChoiceList
 				state.Selected = &a.themeChoiceSelected
+				state.KeepAccent = true
 				state.Key = func(i int) any { return matches[i].ID }
 				state.Label = func(i int) string { return matches[i].Name }
 				list := ui.List(c, state, len(matches), func(i int) { a.themeMenuOption(c, p, matches[i]) }).MaxHeight(360)
@@ -384,7 +385,7 @@ func (a *app) themeMenu(c *ui.Context, p palette) {
 
 func (a *app) themeMenuOption(c *ui.Context, p palette, theme uiTheme) {
 	chosen := a.themeID == theme.ID
-	b := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Gap(8).Radius(5).
+	b := ui.Row(c).FillWidth().Height(32).Padding(0, 8).Gap(8).Radius(5).
 		AlignItems(ui.Center).Label("主题：" + theme.Name)
 	if chosen {
 		b.Background(p.selected)
@@ -398,7 +399,7 @@ func (a *app) themeMenuOption(c *ui.Context, p palette, theme uiTheme) {
 			ui.Icon(c, checkIcon).Size(12, 12).TextColor(p.accent)
 		}
 	})
-	if b.Clicked() {
+	if b.RowClicked() {
 		a.themeChoiceSelected = -1
 		for i, item := range append(append([]uiTheme(nil), uiThemes...), a.pluginThemes...) {
 			if item.ID == theme.ID {
@@ -443,12 +444,13 @@ func (a *app) iconThemeMenu(c *ui.Context, p palette) {
 			} else {
 				state := &a.iconThemeChoiceList
 				state.Selected = &a.iconThemeChoiceSelected
+				state.KeepAccent = true
 				state.Key = func(i int) any { return matches[i].ID }
 				state.Label = func(i int) string { return matches[i].Name }
 				list := ui.List(c, state, len(matches), func(i int) {
 					theme := matches[i]
 					chosen := a.iconThemeFor() == theme.ID
-					b := ui.ButtonBase(c).FillWidth().Height(36).Padding(0, 8).Radius(5).
+					b := ui.Row(c).FillWidth().Height(36).Padding(0, 8).Radius(5).
 						AlignItems(ui.Center).Label("图标主题：" + theme.Name)
 					if chosen {
 						b.Background(p.selected)
@@ -461,7 +463,7 @@ func (a *app) iconThemeMenu(c *ui.Context, p palette) {
 							ui.Icon(c, checkIcon).Size(12, 12).TextColor(p.accent)
 						}
 					})
-					if b.Clicked() {
+					if b.RowClicked() {
 						a.iconID = theme.ID
 						a.iconThemeMenuOpen = false
 					}

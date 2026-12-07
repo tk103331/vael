@@ -8,60 +8,190 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func (c Connection) sshClient(ctx context.Context) (*ssh.Client, error) {
-	host := c.Target
-	username := ""
-	if at := strings.LastIndex(host, "@"); at >= 0 {
-		username, host = host[:at], host[at+1:]
+	config, address, jump, err := c.sshConfig()
+	if err != nil {
+		return nil, err
 	}
-	if username == "" {
-		current, err := user.Current()
+	dialer := &net.Dialer{Timeout: config.Timeout}
+	var hops []*ssh.Client
+	dial := func(address string) (net.Conn, error) {
+		if len(hops) == 0 {
+			return dialer.DialContext(ctx, "tcp", address)
+		}
+		return hops[len(hops)-1].Dial("tcp", address)
+	}
+	for _, spec := range proxyJumpList(jump) {
+		jumpConfig, jumpAddress, err := c.proxyJumpConfig(spec)
 		if err != nil {
+			closeSSHHops(hops)
 			return nil, err
 		}
-		username = current.Username
+		jumpConn, err := dial(jumpAddress)
+		if err != nil {
+			closeSSHHops(hops)
+			return nil, fmt.Errorf("连接跳板机失败：%w", err)
+		}
+		clientConn, chans, reqs, err := ssh.NewClientConn(jumpConn, jumpAddress, jumpConfig)
+		if err != nil {
+			jumpConn.Close()
+			closeSSHHops(hops)
+			return nil, fmt.Errorf("跳板机认证失败：%w", err)
+		}
+		hops = append(hops, ssh.NewClient(clientConn, chans, reqs))
 	}
-	port := c.Port
+	conn, err := dial(address)
+	if err != nil {
+		closeSSHHops(hops)
+		return nil, fmt.Errorf("经跳板机连接目标失败：%w", err)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	clientConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	if err != nil {
+		conn.Close()
+		closeSSHHops(hops)
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	client := ssh.NewClient(clientConn, chans, reqs)
+	if len(hops) > 0 {
+		go func() {
+			_ = client.Wait()
+			closeSSHHops(hops)
+		}()
+	}
+	keepSSHAlive(client)
+	return client, nil
+}
+
+func closeSSHHops(hops []*ssh.Client) {
+	for _, hop := range hops {
+		hop.Close()
+	}
+}
+
+// sshConfig is how the connection to the target is made: its address, the
+// authentication and host key checking of the target, and the jump hosts
+// the user's config or the connection names.
+func (c Connection) sshConfig() (*ssh.ClientConfig, string, string, error) {
+	username, host, port, keyPath, jump := c.sshEndpoint()
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	auth, err := c.sshAuthFor(keyPath)
+	if err != nil {
+		return nil, "", "", err
+	}
+	callback, err := sshHostKeyCallback()
+	if err != nil {
+		return nil, "", "", err
+	}
+	return &ssh.ClientConfig{
+		User: username, Auth: auth, HostKeyCallback: callback,
+		Timeout: 15 * time.Second,
+	}, address, jump, nil
+}
+
+// sshEndpoint is the target as the connection and ~/.ssh/config make it:
+// the host name the alias stands for, the user and port, the key and the
+// jump hosts. What the connection sets wins over the config.
+func (c Connection) sshEndpoint() (username, host string, port int, keyPath, jump string) {
+	resolved := resolveSSHConfig(sshAlias(c.Target))
+	username, host = splitSSHUser(c.Target)
+	if resolved.User != "" {
+		username = resolved.User
+	}
+	if resolved.HostName != "" {
+		host = resolved.HostName
+	}
+	port = c.Port
+	if port == 0 {
+		port = resolved.Port
+	}
 	if port == 0 {
 		port = 22
 	}
-	address := net.JoinHostPort(host, fmt.Sprint(port))
-	var auth []ssh.AuthMethod
-	if c.Auth == "password" {
-		auth = []ssh.AuthMethod{ssh.Password(c.Password)}
-	} else {
-		keyPath := strings.TrimSpace(c.KeyPath)
-		if keyPath == "" {
-			home, _ := os.UserHomeDir()
-			for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
-				candidate := filepath.Join(home, ".ssh", name)
-				if _, err := os.Stat(candidate); err == nil {
-					keyPath = candidate
-					break
-				}
-			}
-		}
-		if strings.HasPrefix(keyPath, "~/") {
-			home, _ := os.UserHomeDir()
-			keyPath = filepath.Join(home, keyPath[2:])
-		}
-		key, err := os.ReadFile(keyPath)
-		if err != nil {
-			return nil, fmt.Errorf("读取 SSH 私钥失败：%w", err)
-		}
-		signer, err := ssh.ParsePrivateKey(key)
-		if err != nil {
-			return nil, fmt.Errorf("解析 SSH 私钥失败：%w", err)
-		}
-		auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+	keyPath = strings.TrimSpace(c.KeyPath)
+	if keyPath == "" {
+		keyPath = resolved.IdentityFile
 	}
+	jump = strings.TrimSpace(c.ProxyJump)
+	if jump == "" {
+		jump = resolved.ProxyJump
+	}
+	return username, host, port, keyPath, jump
+}
+
+func (c Connection) sshAuthFor(keyPath string) ([]ssh.AuthMethod, error) {
+	if c.Auth == "password" {
+		return []ssh.AuthMethod{ssh.Password(c.Password)}, nil
+	}
+	keyPath = strings.TrimSpace(keyPath)
+	if keyPath == "" {
+		if methods, ok := sshAgentAuth(); ok {
+			return methods, nil
+		}
+		keyPath = defaultSSHKey()
+	}
+	if keyPath == "" {
+		return nil, fmt.Errorf("没有可用的 SSH 密钥：请选择私钥路径，或启动 ssh-agent")
+	}
+	home, _ := os.UserHomeDir()
+	keyPath = expandSSHPath(keyPath, home, sshAlias(c.Target), "")
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取 SSH 私钥失败：%w", err)
+	}
+	signer, err := ssh.ParsePrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("解析 SSH 私钥失败：%w", err)
+	}
+	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
+}
+
+// defaultSSHKey is the key ssh would try without a config: the usual names
+// of ~/.ssh.
+func defaultSSHKey() string {
+	home, _ := os.UserHomeDir()
+	for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
+		candidate := filepath.Join(home, ".ssh", name)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// sshAgentAuth takes the keys ssh-agent holds, for a connection that names
+// no key file.
+func sshAgentAuth() ([]ssh.AuthMethod, bool) {
+	socket := os.Getenv("SSH_AUTH_SOCK")
+	if socket == "" {
+		return nil, false
+	}
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return nil, false
+	}
+	client := agent.NewClient(conn)
+	signers, err := client.Signers()
+	if err != nil || len(signers) == 0 {
+		conn.Close()
+		return nil, false
+	}
+	return []ssh.AuthMethod{ssh.PublicKeys(signers...)}, true
+}
+
+func sshHostKeyCallback() (ssh.HostKeyCallback, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -70,25 +200,103 @@ func (c Connection) sshClient(ctx context.Context) (*ssh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取 ~/.ssh/known_hosts 失败：%w", err)
 	}
-	config := &ssh.ClientConfig{
-		User: username, Auth: auth, HostKeyCallback: verifyHost,
+	return verifyHost, nil
+}
+
+// splitSSHUser reads user@host, using the user of this machine when there
+// is no user.
+func splitSSHUser(target string) (username, host string) {
+	host = target
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		username, host = host[:at], host[at+1:]
+	}
+	if username == "" {
+		if current, err := user.Current(); err == nil {
+			username = current.Username
+		}
+	}
+	return username, host
+}
+
+// proxyJumpList is the hops of an ssh -J list, in the order they are
+// walked.
+func proxyJumpList(jump string) []string {
+	var hops []string
+	for _, hop := range strings.Split(jump, ",") {
+		if hop = strings.TrimSpace(hop); hop != "" {
+			hops = append(hops, hop)
+		}
+	}
+	return hops
+}
+
+// firstProxyJump is the first hop of an ssh -J list.
+func firstProxyJump(jump string) string {
+	hops := proxyJumpList(jump)
+	if len(hops) == 0 {
+		return ""
+	}
+	return hops[0]
+}
+
+// proxyJumpConfig makes the connection to a jump host: its name, user and
+// port from ~/.ssh/config when it is an alias, and the key that config or
+// the connection names.
+func (c Connection) proxyJumpConfig(spec string) (*ssh.ClientConfig, string, error) {
+	username, address, keyPath := proxyJumpEndpoint(spec)
+	if keyPath == "" {
+		keyPath = c.KeyPath
+	}
+	auth, err := c.sshAuthFor(keyPath)
+	if err != nil {
+		return nil, "", err
+	}
+	callback, err := sshHostKeyCallback()
+	if err != nil {
+		return nil, "", err
+	}
+	return &ssh.ClientConfig{
+		User: username, Auth: auth, HostKeyCallback: callback,
 		Timeout: 15 * time.Second,
+	}, address, nil
+}
+
+// proxyJumpEndpoint resolves a hop of ssh -J: the name it stands for in the
+// config, its user and its port.
+func proxyJumpEndpoint(spec string) (username, address, keyPath string) {
+	username, hostPart := splitSSHUser(spec)
+	host, port := hostPart, ""
+	if h, p, err := net.SplitHostPort(hostPart); err == nil {
+		host, port = h, p
 	}
-	dialer := &net.Dialer{Timeout: config.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
-	if err != nil {
-		return nil, err
+	resolved := resolveSSHConfig(host)
+	if resolved.User != "" {
+		username = resolved.User
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	if resolved.HostName != "" {
+		host = resolved.HostName
 	}
-	clientConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
-	if err != nil {
-		conn.Close()
-		return nil, err
+	if port == "" && resolved.Port > 0 {
+		port = strconv.Itoa(resolved.Port)
 	}
-	_ = conn.SetDeadline(time.Time{})
-	return ssh.NewClient(clientConn, chans, reqs), nil
+	if port == "" {
+		port = "22"
+	}
+	return username, net.JoinHostPort(host, port), resolved.IdentityFile
+}
+
+// keepSSHAlive asks the host to answer every so often, so that a connection
+// that idles is not dropped by a router or a server's idle timeout.
+func keepSSHAlive(client *ssh.Client) {
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				return
+			}
+		}
+	}()
 }
 
 func (c Connection) runSSH(ctx context.Context, command string, input io.Reader) (string, error) {

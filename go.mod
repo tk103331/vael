@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/MoeForge/moejs v0.1.1
 	github.com/docker/docker v28.5.2+incompatible
-	github.com/egoist/mygo v0.9.0
+	github.com/egoist/mygo v0.11.1
 	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/crypto v0.57.0
 )

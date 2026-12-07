@@ -182,7 +182,7 @@ func (a *app) openHistorySession(session acpSessionInfo) {
 	}
 	tab := &chatTab{id: a.nextChatID(), title: title, agent: agent, titled: titled, renamed: meta.Title != "",
 		updated: updated, state: state, worktreePath: meta.WorktreePath, worktreeBranch: meta.WorktreeBranch,
-		worktreeRoot: meta.WorktreeRoot, isolated: meta.WorktreePath != ""}
+		worktreeRoot: meta.WorktreeRoot, worktreeBase: meta.WorktreeBase, isolated: meta.WorktreePath != ""}
 	a.chatTabs = append(a.chatTabs, tab)
 	a.sortChatTabs()
 	a.chatActivate(a.chatIndexOf(tab))

@@ -400,12 +400,16 @@ func (a *app) quickOpenView(c *ui.Context, p palette) {
 			}
 			state := &a.quickFileList
 			state.Selected = &a.quickSelected
+			state.KeepAccent = true
 			state.Key = func(i int) any { return matches[i] }
 			state.Label = func(i int) string { return matches[i] }
 			doubleOpened := false
 			list := ui.List(c, state, len(matches), func(i int) {
 				path := matches[i]
-				b := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Radius(5).Gap(8).Label(path).AlignItems(ui.Center).Justify(ui.Start)
+				b := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(5).Gap(8).Label(path).AlignItems(ui.Center).Justify(ui.Start)
+				if b.Hovered() {
+					b.Background(p.edge)
+				}
 				b.Children(func() {
 					ui.Box(c).Width(22).Children(func() {
 						a.markView(c, p, a.markFor(path))
@@ -417,12 +421,12 @@ func (a *app) quickOpenView(c *ui.Context, p palette) {
 					ui.Text(c, name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
 					ui.Text(c, dir).FontSize(10.5).TextColor(p.muted).Grow(1).SingleLine().Ellipsis("…")
 				})
-				if b.DoubleClicked() {
+				if b.RowDoubleClicked() {
 					doubleOpened = true
 					a.quickSelected = i
 					a.quickOpen = false
 					a.quickOpenFile(path, parts.line, parts.column, parts.symbol)
-				} else if b.Clicked() {
+				} else if b.RowClicked() {
 					a.quickSelected = i
 				}
 			}).MaxHeight(360)
@@ -491,14 +495,18 @@ func (a *app) recentView(c *ui.Context, p palette) {
 			ui.Text(c, "最近的文件").FontSize(15).FontWeight(650)
 			input := ui.TextInput(c, &a.recentQuery).FillWidth().Placeholder("输入文件名或路径…").Label("最近文件筛选").AutoFocus()
 			state := ui.ListState{
-				Selected: &a.recentSelected,
-				Key:      func(i int) any { return matches[i] },
-				Label:    func(i int) string { return matches[i] },
+				Selected:   &a.recentSelected,
+				KeepAccent: true,
+				Key:        func(i int) any { return matches[i] },
+				Label:      func(i int) string { return matches[i] },
 			}
 			list := ui.List(c, &state, len(matches), func(i int) {
 				path := matches[i]
 				rel, _ := a.relativePath(a.root, path)
-				b := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Radius(5).Label(rel).AlignItems(ui.Start)
+				b := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(5).Label(rel).AlignItems(ui.Start)
+				if b.Hovered() {
+					b.Background(p.edge)
+				}
 				b.Children(func() {
 					ui.Box(c).Width(24).Children(func() {
 						a.markView(c, p, a.markFor(path))
@@ -534,7 +542,8 @@ func (a *app) snapshot() workspace.Session {
 		AutoSave: a.autoSave, TrimOnSave: a.trimOnSave, FinalNewline: a.finalNewline,
 		FormatOnSave: a.formatOnSave, Minimap: &a.minimap,
 		NoNotify: !a.notifyAgent, AgentIsolatedWorktree: a.agentIsolatedWorktree,
-		CommitShare: a.commitShare, LogBranchShare: a.logBranchShare, CompactFolders: a.compactFolders, DiffUnified: a.diffLayout == editor.DiffUnified}
+		WorktreeLocation: a.worktreeLocation,
+		CommitShare:      a.commitShare, LogBranchShare: a.logBranchShare, CompactFolders: a.compactFolders, DiffUnified: a.diffLayout == editor.DiffUnified}
 	s.DebugWatches = append([]string(nil), a.debugWatches...)
 	s.DebugExceptionState = make(map[string]bool, len(a.debugExceptionEnabled))
 	for filter, enabled := range a.debugExceptionEnabled {
@@ -556,6 +565,14 @@ func (a *app) snapshot() workspace.Session {
 		return s.DebugBreakpoints[i].Line < s.DebugBreakpoints[j].Line
 	})
 	s.Recent = append([]string(nil), a.recentFiles...)
+	environment := a.currentEnvironment()
+	for _, forward := range a.forwards {
+		s.Forwards = append(s.Forwards, workspace.PortForward{
+			Root: a.root, Kind: environment.Kind, Target: environment.Target,
+			DockerHost: environment.DockerHost, LocalPort: forward.LocalPort,
+			RemoteHost: forward.RemoteHost, RemotePort: forward.RemotePort,
+		})
+	}
 	s.SearchPath = a.searchPath
 	s.SavedSearches = append([]workspace.SavedSearch(nil), a.savedSearches...)
 	if a.connection != nil {
@@ -565,6 +582,7 @@ func (a *app) snapshot() workspace.Session {
 		s.Port = a.connection.Port
 		s.ConnectionAuth = a.connection.Auth
 		s.KeyPath = a.connection.KeyPath
+		s.ConnectionProxyJump = a.connection.ProxyJump
 		s.DockerHost = a.connection.DockerHost
 	}
 	for _, f := range a.tabs {
@@ -625,7 +643,9 @@ func (a *app) applyLayout(s workspace.Session) {
 	a.pageGuide = s.PageGuide
 	a.notifyAgent = !s.NoNotify
 	a.agentIsolatedWorktree = s.AgentIsolatedWorktree
+	a.worktreeLocation = s.WorktreeLocation
 	a.recentFiles = append([]string(nil), s.Recent...)
+	a.pendingForwards = append([]workspace.PortForward(nil), s.Forwards...)
 	a.searchPath = s.SearchPath
 	a.savedSearches = append([]workspace.SavedSearch(nil), s.SavedSearches...)
 	if s.SideWidth >= 160 && s.SideWidth <= 640 {
@@ -839,11 +859,12 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 			})
 			state := &a.quickSymbolList
 			state.Selected = &a.quickSelected
+			state.KeepAccent = true
 			state.Key = func(i int) any { return matches[i].Path + "|" + matches[i].Name }
 			state.Label = func(i int) string { return matches[i].Name }
 			list := ui.List(c, state, len(matches), func(i int) {
 				symbol := matches[i]
-				b := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(symbol.Name)
+				b := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(symbol.Name)
 				if b.Hovered() {
 					b.Background(p.edge)
 				}
@@ -856,7 +877,7 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 					ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).Grow(1).SingleLine()
 					ui.Text(c, "第 "+itoa(symbol.Line)+" 行").FontSize(10).TextColor(lineColor)
 				})
-				if b.Clicked() {
+				if b.RowClicked() {
 					a.quickOpen = false
 					a.symbolJump(f, symbol)
 				}

@@ -14,13 +14,15 @@ import (
 type commitDiff struct {
 	hash, parent, subject, author, date, body string
 	// compare is the branch or revision this diff compares the working
-	// tree with, when it is not a commit of its own.
-	compare string
-	files   []commitDiffFile
-	loading bool
-	err     string
-	scroll  ui.ScrollState
-	cancel  context.CancelFunc
+	// tree with, when it is not a commit of its own; worktree is the
+	// folder it compares the open project with.
+	compare  string
+	worktree string
+	files    []commitDiffFile
+	loading  bool
+	err      string
+	scroll   ui.ScrollState
+	cancel   context.CancelFunc
 }
 
 type commitDiffFile struct {

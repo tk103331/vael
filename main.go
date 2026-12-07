@@ -146,7 +146,8 @@ func main() {
 		go a.checkUpdates(false)
 		if !launch.another && !launch.explicit && sessionErr == nil && session.ConnectionKind != "" {
 			a.connectEnvironment(core.Connection{Kind: session.ConnectionKind, Target: session.Target, Root: session.Root, Binary: session.Binary,
-				Port: session.Port, Auth: session.ConnectionAuth, KeyPath: session.KeyPath, DockerHost: session.DockerHost})
+				Port: session.Port, Auth: session.ConnectionAuth, KeyPath: session.KeyPath, DockerHost: session.DockerHost,
+				ProxyJump: session.ConnectionProxyJump})
 		} else {
 			a.openProject(root)
 		}

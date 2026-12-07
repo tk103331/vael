@@ -250,13 +250,14 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 				}
 			})
 			state := ui.ListState{
-				Selected: &a.workspaceSymbolSelected,
-				Key:      func(i int) any { return matches[i].Path + "|" + matches[i].Name + "|" + fmt.Sprint(matches[i].Line) },
-				Label:    func(i int) string { return matches[i].Name },
+				Selected:   &a.workspaceSymbolSelected,
+				KeepAccent: true,
+				Key:        func(i int) any { return matches[i].Path + "|" + matches[i].Name + "|" + fmt.Sprint(matches[i].Line) },
+				Label:      func(i int) string { return matches[i].Name },
 			}
 			list := ui.List(c, &state, len(matches), func(i int) {
 				symbol := matches[i]
-				b := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(symbol.Name)
+				b := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(symbol.Name)
 				if b.Hovered() {
 					b.Background(p.edge)
 				}
@@ -271,7 +272,7 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 					ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
 					ui.Text(c, symbol.Path+":"+fmt.Sprint(symbol.Line)).FontSize(10).TextColor(pathColor).SingleLine().Ellipsis("…")
 				})
-				if b.Clicked() {
+				if b.RowClicked() {
 					open(i)
 				}
 			})

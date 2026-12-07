@@ -123,6 +123,7 @@ func (a *app) commands() []command {
 		}},
 		{title: "Git：切换分支…", hint: "搜索分支与 Git 操作", run: func() { a.branchMenuOpen = true; a.loadBranches() }},
 		{title: "Git：新建分支…", hint: "创建并切换到一个新分支", run: func() { a.branchPrompt = &branchPrompt{} }},
+		{title: "Git：新建 Worktree…", hint: "为新分支或现有分支创建独立工作目录", run: a.openWorktreePrompt},
 		{title: "环境：打开 Dev Container…", hint: "读取 .devcontainer/devcontainer.json，启动容器并连接", run: a.chooseDevcontainer},
 		{title: "环境：端口转发", hint: "把容器或远程主机的端口带到本机", run: func() { a.showBottom = true; a.bottomTab = "ports" }},
 		{title: "Git：检出标签或修订…", hint: "检出标签、提交或远程分支", run: func() { a.revisionPrompt = &revisionPrompt{} }},
@@ -219,12 +220,16 @@ func (a *app) paletteView(c *ui.Context, p palette) {
 			}
 			state := &a.paletteList
 			state.Selected = &a.paletteSelected
+			state.KeepAccent = true
 			state.Key = func(i int) any { return matches[i].title }
 			state.Label = func(i int) string { return matches[i].title }
 			list := ui.List(c, state, len(matches), func(i int) {
 				item := matches[i]
 				category, name := commandParts(item.title)
-				b := ui.ButtonBase(c).FillWidth().Height(42).Padding(4, 8).Radius(5).Label(item.title)
+				b := ui.Row(c).FillWidth().Height(42).Padding(4, 8).Radius(5).Label(item.title)
+				if b.Hovered() {
+					b.Background(p.edge)
+				}
 				b.Children(func() {
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
 						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {

@@ -548,6 +548,9 @@ func (a *app) view(c *ui.Context) {
 			}
 			ui.Popover(c, project, &a.projectMenuOpen, func() { a.projectMenu(c, p) })
 			if a.repo != nil {
+				// The worktree is the working directory the branch belongs
+				// to, so it comes before the branch.
+				a.worktreeSwitcher(c, p)
 				branch := ui.ButtonBase(c).Height(24).Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label("分支：" + a.repo.Branch)
 				if branch.Hovered() {
 					branch.Background(p.edge)
@@ -602,6 +605,9 @@ func (a *app) view(c *ui.Context) {
 				status := "本地"
 				if a.connection != nil {
 					status = "已连接 · " + strings.ToUpper(a.connection.Kind)
+					if a.environmentInfo.OS != "" {
+						status += " · " + a.environmentInfo.OS + "/" + a.environmentInfo.Arch
+					}
 				}
 				if a.disconnected {
 					status = "连接已断开"
@@ -618,6 +624,18 @@ func (a *app) view(c *ui.Context) {
 				stateLabel := ui.Text(c, status).FontSize(11).TextColor(p.muted)
 				if a.connectionError != "" {
 					stateLabel.Tooltip(a.connectionError)
+				} else if a.connection != nil && (a.environmentInfo.Version != "" || a.environmentInfo.Home != "") {
+					details := []string{}
+					if version := a.environmentInfo.Version; version != "" {
+						details = append(details, "核心 "+version)
+					}
+					if home := a.environmentInfo.Home; home != "" {
+						details = append(details, "HOME "+home)
+					}
+					if a.environmentInfo.OS != "" {
+						details = append(details, a.environmentInfo.OS+"/"+a.environmentInfo.Arch)
+					}
+					stateLabel.Tooltip(strings.Join(details, " · "))
 				}
 				if a.connection != nil && !a.connecting && a.disconnected {
 					if iconButton(c, refreshIcon, "重新连接", false, p) {
@@ -1118,13 +1136,10 @@ func (a *app) welcomeView(c *ui.Context, p palette) {
 			}
 		})
 		ui.Text(c, "原生编辑器  /  文件树  /  Git  /  终端").FontSize(11).TextColor(p.muted)
-		if len(a.environments.Recent) > 0 {
+		if recent := a.recentProjects(6); len(recent) > 0 {
 			ui.Text(c, "最近项目").FontSize(12).FontWeight(650).TextColor(p.muted).Padding(12, 0, 0, 0)
 			ui.Column(c).Width(480).Gap(2).Children(func() {
-				for i, recent := range a.environments.Recent {
-					if i >= 6 {
-						break
-					}
+				for _, recent := range recent {
 					recent := recent
 					a.environmentRow(c, p, recent)
 				}
@@ -1388,6 +1403,7 @@ func (a *app) gitView(c *ui.Context, p palette) {
 func (a *app) dialogs(c *ui.Context, p palette) {
 	a.connectionDialog(c, p)
 	a.devcontainerDialog(c, p)
+	a.worktreePromptView(c, p)
 	if a.prompt != nil {
 		open := true
 		prompt := a.prompt
