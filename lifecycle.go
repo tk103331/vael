@@ -70,23 +70,10 @@ func (a *app) resetProjectRequests() {
 		a.httpCancel()
 		a.httpCancel = nil
 	}
-	if a.gitStashCancel != nil {
-		a.gitStashCancel()
-		a.gitStashCancel = nil
+	if a.httpCancel != nil {
+		a.httpCancel()
+		a.httpCancel = nil
 	}
-	a.gitStashRequest++
-	a.gitStashLoading = false
-	a.gitStashes = nil
-	a.gitStashError = ""
-	if a.gitBlameCancel != nil {
-		a.gitBlameCancel()
-		a.gitBlameCancel = nil
-	}
-	a.gitBlameRequest++
-	a.gitBlamePath = ""
-	a.gitBlameLines = nil
-	a.gitBlameLoading = false
-	a.gitBlameError = ""
 	a.httpRequestID++
 	a.httpLoading = false
 	a.todoRequest++
@@ -305,6 +292,10 @@ func (a *app) shutdown() {
 		a.stopVideo(tab)
 		a.closeHTMLPreview(tab)
 	}
+	for _, tab := range a.chatTabs {
+		a.stopAgentFor(tab)
+	}
+	a.stopImportAgent()
 	a.stopAgent()
 	a.stopLSP()
 	if a.debug != nil {

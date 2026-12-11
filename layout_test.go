@@ -18,6 +18,8 @@ func TestTheConversationKeepsTheComposerInView(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
+	a.ensureChats()
+	a.chatActive().draft = false
 	a.agentStatus = "已连接"
 	for i := 0; i < 60; i++ {
 		a.agentLines = append(a.agentLines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})
@@ -52,6 +54,8 @@ func TestTheConversationGoesBackToItsEnd(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
+	a.ensureChats()
+	a.chatActive().draft = false
 	a.agentStatus = "已连接"
 	for i := 0; i < 60; i++ {
 		a.agentLines = append(a.agentLines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})

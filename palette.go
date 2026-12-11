@@ -97,8 +97,6 @@ func (a *app) commands() []command {
 		{title: "终端：新建终端", hint: "在项目目录启动 shell", run: a.newTerminal},
 		{title: "Git：提交已暂存的更改", hint: "使用暂存区内容创建提交", run: func() { a.sidebar = true; a.section = "commit" }},
 		{title: "Git：查看日志", hint: "提交图、筛选与文件变更", run: a.showLog},
-		{title: "Git：管理暂存", hint: "保存、恢复或删除 git stash", run: a.showGitStashes},
-		{title: "Git：注释当前文件", hint: "查看每行的提交、作者与日期", run: a.showGitBlame},
 		{title: "Git：与分支比较…", hint: "自与另一分支分叉以来的提交与工作区更改", run: a.showCompare},
 		{title: "视图：问题", hint: "代码里的问题列表", run: func() { a.showBottom = true; a.bottomTab = "problems" }},
 		{title: "代码：TODO 与 FIXME", hint: "扫描工作区 TODO、FIXME 和 XXX 注释", run: a.showTodos},

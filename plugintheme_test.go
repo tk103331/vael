@@ -70,6 +70,7 @@ func TestAPluginBringsATheme(t *testing.T) {
 	// Both are offered in the settings.
 	a.settingsOpen = true
 	a.settingsSection = settingsLook
+	a.themeMenuOpen = true
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if !tt.HasText("午夜 深色") || !tt.HasText("午夜图标") {

@@ -79,6 +79,7 @@ func main() {
 			a.chatsPath = filepath.Join(filepath.Dir(sessionPath), "chats.json")
 			if saved, err := workspace.LoadChats(a.chatsPath); err == nil {
 				a.chats = saved
+				a.prepareChatIDs()
 			} else if !os.IsNotExist(err) {
 				log.Printf("读取对话记录失败: %v", err)
 			}
@@ -144,6 +145,7 @@ func main() {
 		})
 		a.menus()
 		go a.checkUpdates(false)
+		a.probeAgents()
 		if !launch.another && !launch.explicit && sessionErr == nil && session.ConnectionKind != "" {
 			a.connectEnvironment(core.Connection{Kind: session.ConnectionKind, Target: session.Target, Root: session.Root, Binary: session.Binary,
 				Port: session.Port, Auth: session.ConnectionAuth, KeyPath: session.KeyPath, DockerHost: session.DockerHost,
@@ -329,8 +331,6 @@ func (a *app) menus() {
 			item("与分支比较…", "", a.showCompare),
 			item("查看日志", "CmdOrCtrl+Shift+G", a.showLog),
 			item("管理 Worktree…", "", a.showWorktrees),
-			item("管理暂存…", "", a.showGitStashes),
-			item("注释当前文件（Git Blame）", "", a.showGitBlame),
 			mygo.Separator(),
 			item("获取所有远程更新", "", func() { a.gitRemote("fetch", "--all", "--prune") }),
 			item("更新项目（拉取）", "", func() { a.gitRemote("pull", "--ff-only") }),

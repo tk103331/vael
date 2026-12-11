@@ -45,8 +45,8 @@ func TestTheTitleBarSwitchesWorktrees(t *testing.T) {
 	if a.worktreeMenuOpen {
 		t.Fatal("the worktree menu did not close")
 	}
-	if !a.showBottom || a.bottomTab != "worktrees" {
-		t.Fatalf("the worktree panel did not open: %v %q", a.showBottom, a.bottomTab)
+	if !a.showBottom || a.bottomTab != "git" || a.gitTab != "worktrees" {
+		t.Fatalf("the worktree tab did not open: %v %q %q", a.showBottom, a.bottomTab, a.gitTab)
 	}
 }
 
@@ -137,6 +137,29 @@ func TestAWorktreeFolderNamesItsProject(t *testing.T) {
 	}
 }
 
+// TestTheGitPanelHasAWorktreeTab covers the panel inside the Git log: the
+// Worktree view is a tab of it rather than a panel of its own.
+func TestTheGitPanelHasAWorktreeTab(t *testing.T) {
+	a, _ := testDispatchApp(t)
+	a.root = t.TempDir()
+	a.repo = &workspace.Repository{Root: a.root, Branch: "main"}
+	a.showBottom, a.bottomTab, a.gitTab = true, "git", "log"
+	tt := ui.NewTester(a.view, 1280, 840)
+	tt.Frame()
+	if err := tt.Click("Worktree"); err != nil {
+		t.Fatal(err)
+	}
+	if a.gitTab != "worktrees" || a.bottomTab != "git" {
+		t.Fatalf("the tab: %q %q", a.gitTab, a.bottomTab)
+	}
+	if err := tt.Click("日志"); err != nil {
+		t.Fatal(err)
+	}
+	if a.gitTab != "log" {
+		t.Fatalf("back to the log: %q", a.gitTab)
+	}
+}
+
 // TestTheWorktreePanelShowsLocksAndMissingFolders covers the states a
 // worktree can be in besides its branch: locked, or gone from the disk.
 func TestTheWorktreePanelShowsLocksAndMissingFolders(t *testing.T) {
@@ -148,7 +171,7 @@ func TestTheWorktreePanelShowsLocksAndMissingFolders(t *testing.T) {
 		{Path: filepath.Join(t.TempDir(), "locked"), Branch: "feature", Locked: true, LockReason: "网络盘"},
 		{Path: filepath.Join(t.TempDir(), "gone"), Branch: "old", Prunable: true, PruneReason: "目录不存在"},
 	}
-	a.showBottom, a.bottomTab = true, "worktrees"
+	a.showBottom, a.bottomTab, a.gitTab = true, "git", "worktrees"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	for _, text := range []string{"新建…", "已锁定 · 网络盘", "目录已丢失", "清理记录"} {

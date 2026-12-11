@@ -778,5 +778,7 @@ func (a *app) addACPAgent(agent acpRegistryAgent, command string, env map[string
 		a.agents.Default = agent.Name
 	}
 	a.saveAgents()
+	a.agentSettingsSelected = agent.Name
+	a.probeAgent(agent.Name)
 	a.message = "已添加 " + agent.Name
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -521,30 +522,276 @@ func (a *app) agentsSettings(c *ui.Context, p palette) {
 			a.agentRegistryView(c, p)
 			return
 		}
-		if len(a.agents.Items) == 0 {
-			ui.Text(c, "还没有接入 Agent。可手动添加启动命令，或从 ACP Agent 市场安装。").
-				FontSize(11.5).TextColor(p.muted).Padding(4, 2)
+		a.agentSettingsMaster(c, p)
+	})
+}
+
+// agentSettingsMaster is the two panes of the Agent settings: the agents
+// on the left, and what the chosen one is and starts new sessions with on
+// the right.
+func (a *app) agentSettingsMaster(c *ui.Context, p palette) {
+	a.ensureAgentProbes()
+	if a.agentByName(a.agentSettingsSelected) == nil {
+		a.agentSettingsSelected = a.agents.Default
+		if a.agentByName(a.agentSettingsSelected) == nil && len(a.agents.Items) > 0 {
+			a.agentSettingsSelected = a.agents.Items[0].Name
 		}
-		for _, agent := range a.agents.Items {
-			agent := agent
-			ui.Row(c).FillWidth().Gap(4).Children(func() { a.agentSettingsRow(c, p, agent) })
-			if a.agentEditName == agent.Name {
-				a.agentEditView(c, p)
+	}
+	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(10).Children(func() {
+		ui.Column(c).Width(210).FillHeight().MinHeight(0).Gap(6).Children(func() {
+			ui.TextInput(c, &a.agentSettingsQuery).FillWidth().Height(26).Padding(2, 6).
+				Placeholder("搜索 Agent").Label("搜索 Agent")
+			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+				ui.Column(c).FillWidth().Gap(2).Children(func() {
+					ui.Text(c, "已安装").FontSize(10).FontWeight(650).TextColor(p.muted).Padding(4, 4, 0, 4)
+					shown := 0
+					for _, agent := range a.agents.Items {
+						agent := agent
+						if !agentMatchesQuery(agent, a.agentSettingsQuery) {
+							continue
+						}
+						shown++
+						a.agentSettingsListRow(c, p, agent)
+					}
+					if shown == 0 {
+						ui.Text(c, "没有匹配的 Agent").FontSize(10).TextColor(p.muted).Padding(4, 4)
+					}
+				})
+			})
+			if quiet(c, "添加自定义 Agent…", false, p) {
+				a.agentAddOpen = true
+				a.agentEditName = ""
+				a.agentAddName, a.agentAddCommand = "", ""
 			}
-		}
-		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			if quiet(c, "手动添加…", false, p) {
-				a.agentAddOpen = !a.agentAddOpen
-				a.agentRegistryOpen = false
-				if a.agentAddOpen {
-					a.agentAddName, a.agentAddCommand = "", ""
-				}
+			if quiet(c, "从 ACP Registry 添加…", false, p) {
+				a.agentSettingsTab = "market"
+				a.agentRegistryOpen = true
+				a.agentAddOpen = false
+				a.loadRegistry(false)
 			}
 		})
-		if a.agentAddOpen {
-			a.agentAddView(c, p)
+		ui.Divider(c)
+		ui.Column(c).Grow(1).FillHeight().MinHeight(0).Children(func() {
+			if a.agentAddOpen {
+				ui.Scroll(c).FillWidth().Height(360).Children(func() { a.agentAddView(c, p) })
+				return
+			}
+			agent := a.agentByName(a.agentSettingsSelected)
+			if agent == nil {
+				ui.Text(c, "选择一个 Agent，或添加一个自定义 Agent。").
+					FontSize(11).TextColor(p.muted).Padding(8)
+				return
+			}
+			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 4, 8, 0).Gap(9).Children(func() {
+					a.agentSettingsDetail(c, p, *agent)
+				})
+			})
+		})
+	})
+}
+
+// agentSettingsListRow is one Agent of the settings list.
+func (a *app) agentSettingsListRow(c *ui.Context, p palette, agent workspace.Agent) {
+	b := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 7).Gap(7).
+		Radius(5).AlignItems(ui.Center).Label(agent.Name)
+	if a.agentSettingsSelected == agent.Name {
+		b.Background(p.selected)
+	} else if b.Hovered() {
+		b.Background(p.edge)
+	}
+	b.Children(func() {
+		a.drawAgentIcon(c, agent, 13, p.accent)
+		ui.Text(c, agent.Name).FontSize(11).TextColor(p.text).Grow(1).
+			MinWidth(0).SingleLine().Ellipsis("…")
+		if agent.Name == a.agents.Default {
+			ui.Icon(c, checkIcon).Size(9, 9).TextColor(p.accent)
+		}
+		if probe := a.agentProbes[agent.Name]; probe != nil && probe.version != "" {
+			ui.Text(c, probe.version).FontSize(8.5).TextColor(p.muted).SingleLine()
 		}
 	})
+	if b.Clicked() {
+		a.agentSettingsSelected = agent.Name
+		a.agentEditName = ""
+		a.agentAddOpen = false
+	}
+}
+
+// agentSettingsDetail shows one Agent: its version, how it starts, and
+// the choices its new sessions begin with.
+func (a *app) agentSettingsDetail(c *ui.Context, p palette, agent workspace.Agent) {
+	probe := a.agentProbes[agent.Name]
+	ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Children(func() {
+		a.drawAgentIcon(c, agent, 24, p.accent)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, agent.Name).FontSize(15).FontWeight(650).TextColor(p.text).
+				SingleLine().Ellipsis("…")
+			status := "已配置"
+			color := p.muted
+			switch {
+			case probe != nil && probe.loading:
+				status = "正在检查…"
+			case probe != nil && probe.err != "":
+				status = "启动失败"
+				color = p.danger
+			case probe != nil && probe.version != "":
+				status = "可用"
+				color = p.success
+			}
+			ui.Text(c, "● "+status).FontSize(10).TextColor(color)
+		})
+		if agent.Name == a.agents.Default {
+			ui.Text(c, "默认 Agent").FontSize(9.5).TextColor(p.accent)
+		} else if quiet(c, "设为默认", false, p) {
+			a.agents.Default = agent.Name
+			a.saveAgents()
+		}
+	})
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "CLI 版本").FontSize(10.5).TextColor(p.muted).Width(70)
+		version := "—"
+		if probe != nil && probe.version != "" {
+			version = probe.version
+		} else if probe != nil && probe.loading {
+			version = "读取中…"
+		}
+		ui.Text(c, version).FontSize(11).TextColor(p.text).Grow(1)
+		if quiet(c, "检查更新", false, p) {
+			a.probeAgent(agent.Name)
+		}
+	})
+	ui.Divider(c)
+	ui.Text(c, "启动").FontSize(10).FontWeight(650).TextColor(p.muted)
+	ui.Text(c, "命令：").FontSize(9.5).TextColor(p.muted)
+	ui.Text(c, agent.Command).FontSize(10).TextColor(p.text).Font("monospace").SingleLine().Ellipsis("…")
+	if len(agent.Env) > 0 {
+		keys := make([]string, 0, len(agent.Env))
+		for key := range agent.Env {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			ui.Text(c, key+"="+agent.Env[key]).FontSize(9).TextColor(p.muted).
+				Font("monospace").SingleLine().Ellipsis("…")
+		}
+	}
+	ui.Row(c).FillWidth().Gap(6).Children(func() {
+		if quiet(c, "编辑…", false, p) {
+			a.agentEditName = agent.Name
+			a.agentEditValueName = agent.Name
+			a.agentEditCommand = agent.Command
+			a.agentAddOpen = false
+		}
+		if quiet(c, "移除", false, p) {
+			if a.agents.Default == agent.Name {
+				a.agents.Default = ""
+			}
+			a.agents.Remove(agent.Name)
+			delete(a.agentProbes, agent.Name)
+			if a.agentSettingsSelected == agent.Name {
+				a.agentSettingsSelected = ""
+			}
+			a.agentEditName = ""
+			a.saveAgents()
+		}
+	})
+	if a.agentEditName == agent.Name {
+		a.agentEditView(c, p)
+	}
+	ui.Divider(c)
+	ui.Text(c, "新任务").FontSize(10).FontWeight(650).TextColor(p.muted)
+	ui.Text(c, "下面选择的默认值用于这个 Agent 的新会话。").FontSize(9).TextColor(p.muted)
+	switch {
+	case probe == nil || probe.loading:
+		ui.Text(c, "正在读取这个 Agent 的新会话选项…").FontSize(10).TextColor(p.muted)
+	case probe.err != "":
+		ui.Text(c, probe.err).FontSize(10).TextColor(p.danger)
+	case len(probe.config) == 0:
+		ui.Text(c, "这个 Agent 没有可设置的会话选项。").FontSize(10).TextColor(p.muted)
+	default:
+		for _, option := range probe.config {
+			a.agentDefaultRow(c, p, agent.Name, option)
+		}
+	}
+}
+
+// agentDefaultRow is one selector of a new session: the default the
+// settings keep for this Agent.
+func (a *app) agentDefaultRow(c *ui.Context, p palette, name string, option acpConfigOption) {
+	if option.ID == "" {
+		return
+	}
+	agent := a.agentByName(name)
+	if agent == nil {
+		return
+	}
+	label := option.Name
+	if label == "" {
+		label = option.ID
+	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, label).FontSize(11).TextColor(p.text)
+			if option.Description != "" {
+				ui.Text(c, option.Description).FontSize(9).TextColor(p.muted).
+					SingleLine().Ellipsis("…")
+			}
+		})
+		pick := "默认"
+		if option.IsBoolean() {
+			if on, ok := agentDefaultBool(agent.Defaults[option.ID]); ok {
+				if on {
+					pick = "开"
+				} else {
+					pick = "关"
+				}
+			}
+		} else {
+			for _, choice := range option.Options {
+				if choice.Value == agent.Defaults[option.ID] {
+					pick = choice.Name
+					break
+				}
+			}
+		}
+		names := []string{"默认"}
+		if option.IsBoolean() {
+			names = append(names, "开", "关")
+		} else {
+			for _, choice := range option.Options {
+				names = append(names, choice.Name)
+			}
+		}
+		next := pick
+		if ui.Select(c, &next, names).Width(190).Label("默认 " + label).Changed() {
+			if agent.Defaults == nil {
+				agent.Defaults = map[string]any{}
+			}
+			if next == "默认" {
+				delete(agent.Defaults, option.ID)
+			} else if option.IsBoolean() {
+				agent.Defaults[option.ID] = next == "开"
+			} else {
+				for _, choice := range option.Options {
+					if choice.Name == next {
+						agent.Defaults[option.ID] = choice.Value
+						break
+					}
+				}
+			}
+			a.saveAgents()
+		}
+	})
+}
+
+func agentMatchesQuery(agent workspace.Agent, query string) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(agent.Name), query) ||
+		strings.Contains(strings.ToLower(agent.Command), query)
 }
 
 // agentSettingsRow is an agent of the list, with what it takes to choose
@@ -660,6 +907,10 @@ func (a *app) saveAgentEdit() {
 	}
 	a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
 	a.saveAgents()
+	if oldName != name {
+		delete(a.agentProbes, oldName)
+	}
+	a.probeAgent(name)
 }
 
 func (a *app) agentByName(name string) *workspace.Agent {
@@ -882,5 +1133,7 @@ func (a *app) addAgentFromForm() {
 	a.agentChosen = name
 	a.agentAddOpen = false
 	a.agentAddName, a.agentAddCommand, a.agentAddIcon = "", "", ""
+	a.agentSettingsSelected = name
 	a.saveAgents()
+	a.probeAgent(name)
 }

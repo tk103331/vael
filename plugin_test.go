@@ -196,6 +196,7 @@ func TestTheSettingsShowThePlugins(t *testing.T) {
 	a.loadPlugins()
 	a.settingsOpen = true
 	a.settingsSection = settingsPlugin
+	a.pluginSettingsTab = "installed"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if !tt.HasText("wordcount") || !tt.HasText("统计字数") {

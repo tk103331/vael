@@ -23,30 +23,26 @@ func (a *app) setAgentConfig(option acpConfigOption, value any) {
 		"configId":  option.ID,
 		"value":     value,
 	}
-	// The value of a switch is a boolean; that of a choice is an ID, as
-	// the protocol's type says.
-	if option.IsBoolean() {
-		params["type"] = "boolean"
-	} else {
-		params["type"] = "id"
-	}
 	a.agentOptionOpen = ""
+	tab := a.chatActive()
 	conn, run := a.agentConn, a.agentRun
 	go func() {
 		var answer setConfigResult
 		err := conn.call(context.Background(), "session/set_config_option", params, &answer)
 		a.update(func() {
-			if run != a.agentRun {
-				return
-			}
-			if err != nil {
-				a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "设置失败：" + err.Error()})
-				a.followAgent()
-				return
-			}
-			if answer.ConfigOptions != nil {
-				a.agentConfig = answer.ConfigOptions
-			}
+			a.chatWithTab(tab, func() {
+				if run != a.agentRun {
+					return
+				}
+				if err != nil {
+					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "设置失败：" + err.Error()})
+					a.followAgent()
+					return
+				}
+				if answer.ConfigOptions != nil {
+					a.agentConfig = answer.ConfigOptions
+				}
+			})
 		})
 	}()
 }
@@ -58,6 +54,7 @@ func (a *app) setAgentMode(modeID string) {
 		return
 	}
 	a.agentOptionOpen = ""
+	tab := a.chatActive()
 	conn, run, session := a.agentConn, a.agentRun, a.agentSession
 	go func() {
 		err := conn.call(context.Background(), "session/set_mode", map[string]any{
@@ -65,15 +62,17 @@ func (a *app) setAgentMode(modeID string) {
 			"modeId":    modeID,
 		}, nil)
 		a.update(func() {
-			if run != a.agentRun {
-				return
-			}
-			if err != nil {
-				a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "切换模式失败：" + err.Error()})
-				a.followAgent()
-				return
-			}
-			a.agentModeID = modeID
+			a.chatWithTab(tab, func() {
+				if run != a.agentRun {
+					return
+				}
+				if err != nil {
+					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "切换模式失败：" + err.Error()})
+					a.followAgent()
+					return
+				}
+				a.agentModeID = modeID
+			})
 		})
 	}()
 }
@@ -176,18 +175,33 @@ func (a *app) agentConfigChip(c *ui.Context, p palette, option acpConfigOption) 
 			a.agentOptionOpen = ""
 		} else {
 			a.agentOptionOpen = option.ID
+			a.agentConfigQuery = ""
 		}
 	}
 	if option.IsBoolean() {
 		return
 	}
 	wasOpen := open
-	ui.Popover(c, b, &open, func() { a.agentConfigMenu(c, p, option) })
+	a.agentConfigPopover(c, p, b, &open, func() { a.agentConfigMenu(c, p, option) })
 	// The window was open, and the user closed it by clicking away: the
 	// click that opens it does not count as one.
 	if wasOpen && !open {
 		a.agentOptionOpen = ""
 	}
+}
+
+// agentConfigPopover shows the values of a selector above its chip: the
+// selectors sit under the conversation, by the box, so their lists open
+// upward rather than over the words the user is writing.
+func (a *app) agentConfigPopover(c *ui.Context, p palette, anchor ui.Element, open *bool, fn func()) {
+	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
+		panel.MinWidth(anchor.Bounds().W).Padding(6).Radius(10).
+			Background(p.card).Border(1, p.edge).
+			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18)).
+			MarginBottom(6).
+			AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart)
+		fn()
+	})
 }
 
 // agentConfigMenu lists the values a selector takes, the one it is on
@@ -198,9 +212,19 @@ func (a *app) agentConfigMenu(c *ui.Context, p palette, option acpConfigOption) 
 		if option.Description != "" {
 			ui.Text(c, option.Description).FontSize(9.5).TextColor(p.muted).Padding(4, 0).MaxWidth(280)
 		}
+		choices := option.Options
+		if len(option.Options) > 10 {
+			ui.TextInput(c, &a.agentConfigQuery).FillWidth().Height(26).Padding(2, 6).
+				Placeholder("过滤选项…").Label("过滤选项")
+			choices = filterConfigChoices(choices, a.agentConfigQuery)
+		}
+		if len(choices) == 0 {
+			ui.Text(c, "没有匹配的选项").FontSize(10).TextColor(p.muted).Padding(4, 4)
+			return
+		}
 		ui.Scroll(c).FillWidth().MaxHeight(260).Children(func() {
 			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				for _, choice := range option.Options {
+				for _, choice := range choices {
 					choice := choice
 					chosen := choice.Value == option.Value()
 					row := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Gap(6).
@@ -229,6 +253,40 @@ func (a *app) agentConfigMenu(c *ui.Context, p palette, option acpConfigOption) 
 	})
 }
 
+// filterConfigChoices keeps the values whose name, ID, or description
+// holds the query.
+func filterConfigChoices(choices []acpConfigChoice, query string) []acpConfigChoice {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return choices
+	}
+	filtered := make([]acpConfigChoice, 0, len(choices))
+	for _, choice := range choices {
+		if strings.Contains(strings.ToLower(choice.Name), query) ||
+			strings.Contains(strings.ToLower(choice.Value), query) ||
+			strings.Contains(strings.ToLower(choice.Description), query) {
+			filtered = append(filtered, choice)
+		}
+	}
+	return filtered
+}
+
+func filterConfigModes(modes []acpMode, query string) []acpMode {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return modes
+	}
+	filtered := make([]acpMode, 0, len(modes))
+	for _, mode := range modes {
+		if strings.Contains(strings.ToLower(mode.Name), query) ||
+			strings.Contains(strings.ToLower(mode.ID), query) ||
+			strings.Contains(strings.ToLower(mode.Description), query) {
+			filtered = append(filtered, mode)
+		}
+	}
+	return filtered
+}
+
 // agentModeChip is the mode of an agent that names its modes rather than
 // offering them as options.
 func (a *app) agentModeChip(c *ui.Context, p palette) {
@@ -250,13 +308,24 @@ func (a *app) agentModeChip(c *ui.Context, p palette) {
 			a.agentOptionOpen = ""
 		} else {
 			a.agentOptionOpen = "mode"
+			a.agentConfigQuery = ""
 		}
 	}
 	wasOpen := open
-	ui.Popover(c, b, &open, func() {
+	a.agentConfigPopover(c, p, b, &open, func() {
 		ui.Column(c).Width(280).Padding(6).Gap(2).Children(func() {
 			ui.Text(c, "工作模式").FontSize(10.5).FontWeight(650).TextColor(p.muted).Padding(4, 4)
-			for _, mode := range a.agentModes {
+			modes := a.agentModes
+			if len(a.agentModes) > 10 {
+				ui.TextInput(c, &a.agentConfigQuery).FillWidth().Height(26).Padding(2, 6).
+					Placeholder("过滤模式…").Label("过滤模式")
+				modes = filterConfigModes(modes, a.agentConfigQuery)
+			}
+			if len(modes) == 0 {
+				ui.Text(c, "没有匹配的模式").FontSize(10).TextColor(p.muted).Padding(4, 4)
+				return
+			}
+			for _, mode := range modes {
 				mode := mode
 				chosen := mode.ID == a.agentModeID
 				row := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Gap(6).

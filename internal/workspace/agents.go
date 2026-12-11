@@ -14,6 +14,9 @@ type Agent struct {
 	Name    string            `json:"name"`
 	Command string            `json:"command"`
 	Env     map[string]string `json:"env,omitempty"`
+	// Defaults are the values new sessions start their config options
+	// with, by option ID; a switch stores a bool, a choice a string.
+	Defaults map[string]any `json:"defaults,omitempty"`
 	// Icon is a registry icon URL, local identicon seed, or selected image.
 	Icon string `json:"icon,omitempty"`
 }

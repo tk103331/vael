@@ -230,6 +230,7 @@ func (a *app) focusTab(index int) {
 	if index < 0 || index >= len(a.tabs) {
 		return
 	}
+	a.selectChatTab(a.tabs[index])
 	if a.split && a.focusPane == 1 {
 		a.addRightTab(a.tabs[index])
 		return
@@ -247,6 +248,7 @@ func (a *app) focusPaneTab(pane, index int) {
 			a.rightSelected = index
 			a.splitPath = a.rightTabs[index].path
 			a.focusPane = 1
+			a.selectChatTab(a.rightTabs[index])
 		}
 		return
 	}
@@ -255,6 +257,7 @@ func (a *app) focusPaneTab(pane, index int) {
 			a.focusPane = 0
 			a.leftSelected = index
 			a.selected = a.globalTabIndex(a.leftTabs[index].path)
+			a.selectChatTab(a.leftTabs[index])
 		}
 		return
 	}

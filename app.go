@@ -23,9 +23,11 @@ const editorFind = editor.Find
 type fileTab struct {
 	path, original string
 	state          *editor.State
-	diff           *editor.DiffState
-	commitDiff     *commitDiff
-	saving         bool
+	// chat is the agent conversation this tab shows, rather than a file.
+	chat       *chatTab
+	diff       *editor.DiffState
+	commitDiff *commitDiff
+	saving     bool
 	// view says how the tab shows its file: the editable text, a
 	// Markdown preview of it, a picture, or the file's bytes. A picture
 	// and a byte view have no editor state.
@@ -242,6 +244,7 @@ type app struct {
 	diffLayout                       editor.DiffLayout
 	rightSection                     string
 	bottomTab                        string
+	gitTab                           string
 	section, filter, message, commit string
 	repo                             *workspace.Repository
 	worktrees                        []workspace.Worktree
@@ -309,6 +312,8 @@ type app struct {
 	lspInstallBusy                   string
 	agentChosen                      string
 	agentSettingsSelected            string
+	agentSettingsQuery               string
+	agentProbes                      map[string]*agentProbe
 	agentMenuOpen                    bool
 	agentConn                        *acpConn
 	agentCancel                      context.CancelFunc
@@ -386,18 +391,6 @@ type app struct {
 	httpError                        string
 	httpCancel                       context.CancelFunc
 	httpRequestID                    int
-	gitStashes                       []gitStash
-	gitStashMessage                  string
-	gitStashLoading                  bool
-	gitStashError                    string
-	gitStashCancel                   context.CancelFunc
-	gitStashRequest                  int
-	gitBlamePath                     string
-	gitBlameLines                    []gitBlameLine
-	gitBlameLoading                  bool
-	gitBlameError                    string
-	gitBlameCancel                   context.CancelFunc
-	gitBlameRequest                  int
 	debugBreaks                      dapBreaks
 	debugBreakpointOptions           map[string]map[int]workspace.DebugBreakpoint
 	debugBreakpointEditorOpen        bool
@@ -449,7 +442,17 @@ type app struct {
 	agentImportOpen                  bool
 	agentImportName                  string
 	agentImportAgentMenu             bool
+	importConn                       *acpConn
+	importCancel                     context.CancelFunc
+	importRun                        int
+	importStarting                   bool
+	importLoading                    bool
+	importErr                        string
+	importCanList                    bool
+	importSessions                   []acpSessionInfo
+	importQuery                      string
 	agentPendingHistory              *acpSessionInfo
+	agentPendingKeep                 bool
 	agentLoading                     bool
 	agentModes                       []acpMode
 	agentIcons                       map[string]*ui.SVG
@@ -458,14 +461,17 @@ type app struct {
 	messageKind                      string
 	agentModeID                      string
 	agentOptionOpen                  string
+	agentConfigQuery                 string
 	agentDenied                      map[string]string
 	agentStarting                    bool
+	agentFailed                      bool
 	agentPanelActive                 bool
 	agentNewOpen                     bool
 	agentIsolatedWorktree            bool
 	chatTabs                         []*chatTab
 	chatSel, chatSeq                 int
 	chatListQuery                    string
+	vaelSessions                     []acpSessionInfo
 	agentCommands                    []acpAvailableCommand
 	agentRefs                        []agentRef
 	agentQueue                       []agentQueued
@@ -1072,21 +1078,13 @@ func (a *app) gitAction(fn func() error) {
 			// worktree has, and the menus read that.
 			a.loadWorktrees()
 			a.refreshGitOperation()
-			if a.bottomTab == "worktrees" {
+			if a.bottomTab == "git" && a.gitTab == "worktrees" {
 				a.worktreesLoading = false
 				a.loadWorktrees()
 			}
 			if a.bottomTab == "git" {
 				a.logLoaded = false
 				a.loadLog()
-			}
-			if a.bottomTab == "stashes" {
-				if a.gitStashCancel != nil {
-					a.gitStashCancel()
-					a.gitStashCancel = nil
-				}
-				a.gitStashLoading = false
-				a.loadGitStashes()
 			}
 		})
 	}()

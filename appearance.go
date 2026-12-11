@@ -256,6 +256,22 @@ func tabMenu(c *ui.Context, a *app, tab *fileTab, index int, row ui.Element) {
 		if m.Item("移动到另一栏").Chosen() {
 			a.moveTabToNextPane()
 		}
+		if tab.chat != nil {
+			m.Separator()
+			chat := tab.chat
+			if m.Item("重命名对话…").Chosen() {
+				a.chatRename = &chatRenamePrompt{tab: chat, session: chat.state.session, value: chat.title}
+			}
+			if a.agentCanFork && chat.state.session != "" {
+				if m.Item("分叉对话…").Chosen() {
+					a.forkAgentSession(chat.state.session)
+				}
+			}
+			if m.Item("关闭对话").Chosen() {
+				a.chatClose(a.chatIndexOf(chat))
+			}
+			return
+		}
 		m.Separator()
 		if m.Item("在文件树中显示").Chosen() {
 			a.revealInTree(tab.path)

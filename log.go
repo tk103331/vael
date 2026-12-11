@@ -968,6 +968,7 @@ func (a *app) logFileRow(c *ui.Context, p palette, group logFileGroup, file logF
 func (a *app) showLog() {
 	a.showBottom = true
 	a.bottomTab = "git"
+	a.gitTab = "log"
 	if a.editorShare > 55 {
 		a.editorShare = 52
 	}
@@ -980,22 +981,56 @@ func (a *app) showLog() {
 // filters of the toolbar, the commits with their graph, and the files of
 // the chosen commit.
 func (a *app) logView(c *ui.Context, p palette) {
-	if a.repo == nil {
-		ui.Text(c, "当前文件夹没有可用的 Git 仓库。").FontSize(12).TextColor(p.muted).Padding(8)
-		return
+	if a.gitTab == "" {
+		a.gitTab = "log"
 	}
-	if !a.logLoaded && !a.logLoading {
-		a.loadLog()
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		if a.gitTab == "worktrees" {
+			a.worktreeView(c, p)
+			return
+		}
+		if a.repo == nil {
+			ui.Text(c, "当前文件夹没有可用的 Git 仓库。").FontSize(12).TextColor(p.muted).Padding(8)
+			return
+		}
+		if !a.logLoaded && !a.logLoading {
+			a.loadLog()
+		}
+		if !a.logBranchHidden {
+			ui.SplitPercent(c, &a.logBranchShare, func() { a.logBranchPanel(c, p) }, func() { a.logMainPanel(c, p) }).
+				FillWidth().Grow(1).MinHeight(0)
+			return
+		}
+		a.logMainPanel(c, p)
+	})
+}
+
+// gitPanelHeader is the title bar of the Git panel: the log and the worktrees
+// are its tabs, at the top, as the editor's own tabs are.
+func (a *app) gitPanelHeader(c *ui.Context, p palette) {
+	if a.gitTab == "" {
+		a.gitTab = "log"
 	}
-	if !a.logBranchHidden {
-		ui.SplitPercent(c, &a.logBranchShare, func() { a.logBranchPanel(c, p) }, func() { a.logMainPanel(c, p) }).Fill()
-		return
+	ui.Text(c, "Git").FontSize(12).FontWeight(700).TextColor(p.text).Padding(0, 4, 0, 8)
+	if quiet(c, "日志", a.gitTab == "log", p) {
+		a.gitTab = "log"
+		if !a.logLoaded && !a.logLoading {
+			a.loadLog()
+		}
 	}
-	a.logMainPanel(c, p)
+	label := "Worktree"
+	if len(a.worktrees) > 0 {
+		label = "Worktree " + strconv.Itoa(len(a.worktrees))
+	}
+	if quiet(c, label, a.gitTab == "worktrees", p) {
+		a.gitTab = "worktrees"
+		a.loadWorktrees()
+	}
+	ui.Box(c).Grow(1)
 }
 
 func (a *app) logMainPanel(c *ui.Context, p palette) {
-	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		ui.Row(c).FillWidth().Height(40).Padding(0, 8).Gap(4).AlignItems(ui.Center).Children(func() {
 			if iconButton(c, chevronLeftIcon, "隐藏分支面板", a.logBranchHidden, p) {
 				a.logBranchHidden = !a.logBranchHidden

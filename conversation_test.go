@@ -137,7 +137,7 @@ func TestFileTreeAddsAFileToTheConversation(t *testing.T) {
 	}
 }
 
-func TestTheAgentPanelKeepsConversationsAsItsOwnTabs(t *testing.T) {
+func TestTheAgentPanelKeepsConversationsAsItsOwnSessions(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()
 	a.root = t.TempDir()
@@ -160,9 +160,9 @@ func TestTheAgentPanelKeepsConversationsAsItsOwnTabs(t *testing.T) {
 			t.Fatalf("%q is missing: %v", text, tt.Texts())
 		}
 	}
-	// The conversations never become editor tabs.
-	if len(a.tabs) != 1 || a.tabs[0].path != path {
-		t.Fatalf("the conversations entered the editor tabs: %+v", a.tabs)
+	// The conversations are tabs too, beside the file's.
+	if len(a.tabs) != 2 || a.tabs[0].path != path || a.tabs[1].chat == nil {
+		t.Fatalf("the conversations are not tabs of the editor: %+v", a.tabs)
 	}
 	if err := tt.Click("第一条对话"); err != nil {
 		t.Fatal(err)
@@ -170,20 +170,26 @@ func TestTheAgentPanelKeepsConversationsAsItsOwnTabs(t *testing.T) {
 	if len(a.agentLines) != 1 || a.agentLines[0].Text != "第一条对话" {
 		t.Fatalf("the first tab did not come back: %+v", a.agentLines)
 	}
+	if !a.chatTabShown(a.chatActive()) || len(a.tabs) != 3 {
+		t.Fatalf("the session did not open its tab: %d", len(a.tabs))
+	}
 	if err := tt.Click("第二条对话"); err != nil {
 		t.Fatal(err)
 	}
 	if a.agentLines[0].Text != "第二条对话" {
 		t.Fatalf("the second tab was lost: %+v", a.agentLines)
 	}
-	if err := tt.Click("关闭对话 第一条对话"); err != nil {
-		t.Fatal(err)
+	if len(a.tabs) != 3 {
+		t.Fatalf("the second session made another tab: %d", len(a.tabs))
 	}
+	// Closing a conversation takes its tab and leaves the others.
+	first := a.chatIndexOf(a.chatTabs[0])
+	a.chatClose(first)
 	if len(a.chatTabs) != 1 || a.chatTabs[0].title != "第二条对话" {
 		t.Fatalf("the tab did not close: %+v", a.chatTabs)
 	}
-	if len(a.tabs) != 1 {
-		t.Fatal("closing a conversation touched the editor's file tabs")
+	if len(a.tabs) != 2 || a.tabs[0].path != path {
+		t.Fatalf("closing a conversation left its tab behind: %+v", a.tabs)
 	}
 }
 
@@ -210,6 +216,12 @@ func TestOpeningAFileLeavesTheAgentTabsAlone(t *testing.T) {
 	if a.chatSel != before {
 		t.Fatal("opening a file changed the chosen conversation")
 	}
+	if a.active() == nil || a.active().path != path {
+		t.Fatal("the file did not take the editor")
+	}
+	if len(a.tabs) != 2 {
+		t.Fatalf("opening a file dropped the conversation's tab: %d", len(a.tabs))
+	}
 	for _, text := range []string{"第一条对话", "第二条对话"} {
 		if _, ok := tt.Find(text); !ok {
 			t.Fatalf("the agent tab %q went away", text)
@@ -225,33 +237,52 @@ func TestAHistorySessionOpensInANewPanelTab(t *testing.T) {
 	a.ensureChats()
 	before := len(a.chatTabs)
 	now := time.Now()
-	a.agentSessions = []acpSessionInfo{
-		{SessionID: "session-today-123456", Title: "今天的会话", UpdatedAt: now.Add(-time.Hour).Format(time.RFC3339)},
-		{SessionID: "session-old-123456789", Title: "昨天的会话", UpdatedAt: now.Add(-25 * time.Hour).Format(time.RFC3339)},
-		{SessionID: "session-week-1234567", Title: "上周的会话", UpdatedAt: now.Add(-4 * 24 * time.Hour).Format(time.RFC3339)},
-		{SessionID: "session-month-123456", Title: "上月的会话", UpdatedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339)},
+	// Anchor the days to noon, so a test near midnight still has a session
+	// of today and one of yesterday.
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	noon := func(daysAgo int) time.Time {
+		return startOfDay.AddDate(0, 0, -daysAgo).Add(12 * time.Hour)
 	}
+	a.agentSessions = []acpSessionInfo{
+		{SessionID: "session-today-123456", Title: "今天的会话", UpdatedAt: now.Format(time.RFC3339)},
+		{SessionID: "session-old-123456789", Title: "昨天的会话", UpdatedAt: noon(1).Format(time.RFC3339)},
+		{SessionID: "session-week-1234567", Title: "上周的会话", UpdatedAt: noon(4).Format(time.RFC3339)},
+		{SessionID: "session-month-123456", Title: "上月的会话", UpdatedAt: noon(20).Format(time.RFC3339)},
+	}
+	a.vaelSessions = a.agentSessions
 	a.agentSessionsLoaded = true
-	a.agentHistoryOpen = true
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
-	for _, period := range []string{"今天", "昨天", "最近 7 天", "最近 30 天"} {
-		if _, ok := tt.Find(period); !ok {
-			t.Fatalf("the group %q is missing: %v", period, tt.Texts())
+	for _, title := range []string{"今天的会话", "昨天的会话", "上周的会话", "上月的会话"} {
+		if _, ok := tt.Find(title); !ok {
+			t.Fatalf("the history session %q is missing: %v", title, tt.Texts())
 		}
 	}
-	if err := tt.Click("打开 昨天的会话"); err != nil {
+	if err := tt.Click("昨天的会话"); err != nil {
 		t.Fatalf("the history session is not listed: %v", err)
 	}
-	pumpUntil(t, queue, func() bool { return agentSays(a.agentLines, "agent", "旧回答") })
+	pumpUntil(t, queue, func() bool {
+		return a.chatActive().state.session == "session-old-123456789" &&
+			agentSays(a.agentLines, "agent", "旧回答")
+	})
 	if len(a.chatTabs) != before+1 {
 		t.Fatalf("the session did not get a tab: %+v", a.chatTabs)
 	}
 	if a.chatTabs[len(a.chatTabs)-1].state.session != "session-old-123456789" {
 		t.Fatalf("the wrong tab was opened: %+v", a.chatTabs)
 	}
-	if len(a.tabs) != 0 {
-		t.Fatal("the session opened an editor tab")
+	if len(a.tabs) == 0 || !a.chatTabShown(a.chatActive()) {
+		t.Fatal("the session did not open a tab")
+	}
+	if a.chatActive().state.session != "session-old-123456789" {
+		t.Fatalf("the wrong tab was opened: %+v", a.chatTabs)
+	}
+	meta := a.chatMetaOf("session-old-123456789", "Helper")
+	if meta.ID == "" || a.chatActive().id != meta.ID {
+		t.Fatalf("the tab lost the Vael ID of the session: %+v, %q", meta, a.chatActive().id)
+	}
+	if got, want := a.chatActive().updated, noon(1).Format(time.RFC3339); got != want {
+		t.Fatalf("opening the session changed its time: %q, not %q", got, want)
 	}
 }
 
@@ -280,7 +311,7 @@ func TestChatPeriodPutsTheDaysInGroups(t *testing.T) {
 	}
 }
 
-func TestTheTabStripShowsByDefault(t *testing.T) {
+func TestTheSessionListShowsEveryConversation(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()
 	a.root = t.TempDir()
@@ -291,15 +322,21 @@ func TestTheTabStripShowsByDefault(t *testing.T) {
 	a.chatSave()
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
-	if _, ok := tt.Find("关闭对话 唯一对话"); !ok {
-		t.Fatalf("the strip is missing for one conversation: %v", tt.Texts())
+	if !a.chatTabShown(a.chatActive()) {
+		t.Fatal("the conversation did not open in the middle")
+	}
+	if _, ok := tt.Find("唯一对话"); !ok {
+		t.Fatalf("the session is missing from the list: %v", tt.Texts())
 	}
 	a.chatNew()
 	a.agentLines = []agentLine{{Kind: "you", Text: "第二对话"}}
 	a.chatSave()
 	tt.Frame()
-	if _, ok := tt.Find("关闭对话 第二对话"); !ok {
-		t.Fatalf("the second tab is missing: %v", tt.Texts())
+	if _, ok := tt.Find("第二对话"); !ok {
+		t.Fatalf("the second session is missing: %v", tt.Texts())
+	}
+	if len(a.chatTabs) != 2 {
+		t.Fatalf("the sessions: %+v", a.chatTabs)
 	}
 }
 
@@ -346,24 +383,27 @@ func TestTheNewChatButtonListsTheAgentTypes(t *testing.T) {
 	pumpUntil(t, queue, func() bool { return a.agentConn != nil })
 }
 
-func TestTheAgentToolbarHasNewChatAndHistoryOrNotConnected(t *testing.T) {
+func TestTheAgentToolbarHasNewChatAndImportOrNotConnected(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()
 	a.root = t.TempDir()
 	a.rightPanel, a.rightSection = true, "agent"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
-	for _, label := range []string{"新对话 · 选择 Agent", "会话历史"} {
+	for _, label := range []string{"新对话 · 选择 Agent", "导入会话"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%q is missing before an agent starts: %v", label, tt.Texts())
 		}
 	}
-	if err := tt.Click("会话历史"); err != nil {
+	if err := tt.Click("导入会话"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("先启动 Agent 再查看会话历史。"); !ok {
-		t.Fatalf("the history panel says nothing when idle: %v", tt.Texts())
+	if _, ok := tt.Find("还没有配置 Agent"); !ok {
+		t.Fatalf("the import panel says nothing with no agents: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("会话历史"); ok {
+		t.Fatal("the history button is still in the toolbar")
 	}
 }
 

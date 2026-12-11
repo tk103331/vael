@@ -79,6 +79,26 @@ func TestACPAgentHelper(t *testing.T) {
 				},
 			})
 		case "session/new":
+			if os.Getenv("VAEL_ACP_FAIL_NEW") != "" {
+				write(map[string]any{
+					"jsonrpc": "2.0", "id": *message.ID,
+					"error": map[string]any{"code": -32602, "message": "Invalid params"},
+				})
+				continue
+			}
+			if os.Getenv("VAEL_ACP_REJECT_MCP") != "" {
+				var params struct {
+					MCPServers []any `json:"mcpServers"`
+				}
+				json.Unmarshal(message.Params, &params)
+				if len(params.MCPServers) > 0 {
+					write(map[string]any{
+						"jsonrpc": "2.0", "id": *message.ID,
+						"error": map[string]any{"code": -32602, "message": "Invalid params"},
+					})
+					continue
+				}
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": *message.ID,
 				"result": map[string]any{
@@ -195,6 +215,17 @@ func TestACPAgentHelper(t *testing.T) {
 				},
 			})
 		case "session/set_config_option":
+			if os.Getenv("VAEL_ACP_STRICT_CONFIG") != "" {
+				var raw map[string]json.RawMessage
+				json.Unmarshal(message.Params, &raw)
+				if _, ok := raw["type"]; ok {
+					write(map[string]any{
+						"jsonrpc": "2.0", "id": *message.ID,
+						"error": map[string]any{"code": -32602, "message": "Invalid params"},
+					})
+					continue
+				}
+			}
 			var params struct {
 				ConfigID string          `json:"configId"`
 				Value    json.RawMessage `json:"value"`

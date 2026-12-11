@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.9.7
+
+- **Agent 标签与会话列表**：Agent 对话与文件共用中央标签栏，点击会话即启动所属 Agent；新会话在首句输入前只显示居中 Composer。会话列表只展示 Vael 创建或导入的会话，只有正在执行一轮的会话在「进行中」，其余按「今天／近 7 天／7 天前」归入「已结束」；打开会话不再更新时间，只有用户输入或 Agent 执行才更新。
+- **会话管理**：列表支持搜索标题、Agent 与对话内容，也支持从列表删除；Agent 保留的历史会话直接列出，可点击加载回放。导入会话可选择 Agent，通过该 Agent 的 `session/list` 读取会话，导入后记录 Vael 会话 ID、ACP Session ID、Agent 与标题；导入用的 Agent 会缓存，不会重复启动。
+- **每会话独立 ACP 实例**：每个会话标签拥有自己的 ACP 连接、会话、运行状态与队列，切换标签不再停止其他会话的 Agent；关闭标签只关闭对应实例。启动失败后点击会话不会反复重启，发送消息或点启动按钮才重试。
+- **ACP 兼容性**：Agent 拒绝 `session/new` 中的编辑器 MCP 工具时（如 Oni3），自动不带该工具重试；`session/set_config_option` 不再发送多余的 `type` 字段，修复 Oni3 等 Agent 切换模型时报 Invalid params。
+- **Agent 设置**：改为可搜索的主从布局；启动时异步初始化已配置 Agent，显示 CLI 版本并支持「检查更新」；可为每个 Agent 选择新会话的默认模型与 ConfigOption。模型与 ConfigOption 列表超过 10 项时支持过滤。
+- **界面**：移除登录提示；移除 Git Blame 与 Git 暂存面板；Worktree 管理并入 Git 日志的「日志 / Worktree」标签；Git 面板标签移到顶部。
+
 ## 0.9.6
 
 - **Worktree**：标题栏新增 Worktree 切换器（位于分支之前），列出仓库工作区、标记当前项并可直接切换；面板支持新建、打开、移除、**锁定／解锁**，识别 **locked / prunable** 并一键 `prune`，显示每个工作区的未提交改动数；分支已在其他 Worktree 检出时直接打开对应工作区。

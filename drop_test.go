@@ -67,6 +67,10 @@ func TestSettingsDialogChangesThePreferences(t *testing.T) {
 	if a.fontSize != 14 {
 		t.Fatalf("size %v", a.fontSize)
 	}
+	if err := tt.Click("选择主题：" + a.themeName()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("主题：Vael 浅色"); err != nil {
 		t.Fatal(err)
 	}

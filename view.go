@@ -296,7 +296,7 @@ func (a *app) rightView(c *ui.Context, p palette) {
 				if a.agentStatus != "" {
 					ui.Text(c, a.agentStatus).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
 				}
-				a.agentHistoryButton(c, p)
+				a.agentImportButton(c, p)
 				a.agentNewChatButton(c, p)
 				return
 			}
@@ -386,6 +386,9 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 	active := i == a.paneIndex(pane)
 	globalIndex := a.globalTabIndex(tab.path)
 	name := filepath.Base(tab.path)
+	if tab.chat != nil {
+		name = a.chatTitleOf(tab.chat)
+	}
 	if tab.commitDiff != nil {
 		name = tab.path
 	}
@@ -400,7 +403,13 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 		if active {
 			fg = p.text
 		}
-		if tab.diff != nil || tab.commitDiff != nil {
+		if tab.chat != nil {
+			if agent := a.agents.Chosen(tab.chat.agent); agent != nil {
+				a.drawAgentIcon(c, *agent, 12, p.accent)
+			} else {
+				ui.Icon(c, a.agentTabLogo(tab.chat)).Size(12, 12).Shrink(0).TextColor(p.accent)
+			}
+		} else if tab.diff != nil || tab.commitDiff != nil {
 			ui.Icon(c, diffIcon).Size(12, 12).TextColor(fg)
 		} else {
 			switch tab.view {
@@ -436,6 +445,9 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 	})
 	// The tooltip says where the file is, or what the conversation is.
 	tip := tab.path
+	if tab.chat != nil {
+		tip = name + " · Agent 对话"
+	}
 	switch tab.view {
 	case viewMarkdown:
 		tip += " · Markdown 预览"
@@ -489,6 +501,11 @@ func (a *app) view(c *ui.Context) {
 	panelAgent := a.rightPanel && a.rightSection == "agent"
 	if panelAgent && !a.agentPanelActive {
 		a.ensureAgentStarted()
+		// Opening the panel shows the conversation it is on, as a tab with
+		// the editor's files.
+		if tab := a.chatActive(); tab != nil {
+			a.openChatTab(tab)
+		}
 	}
 	a.agentPanelActive = panelAgent
 	ui.Column(c).Fill().Background(p.wash).Children(func() {
@@ -682,7 +699,9 @@ func (a *app) view(c *ui.Context) {
 				}
 				if f := a.active(); f != nil {
 					path := f.path
-					if rel, err := a.relativePath(a.root, path); err == nil {
+					if f.chat != nil {
+						path = "Agent · " + a.chatTitleOf(f.chat)
+					} else if rel, err := a.relativePath(a.root, path); err == nil {
 						path = rel
 					}
 					ui.Text(c, "› "+path).FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…")
@@ -966,6 +985,13 @@ func (a *app) editorView(c *ui.Context, p palette) {
 // the file, and the file.
 func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 	f := a.paneTab(pane)
+	// A conversation is a tab too: choosing it loads the session it keeps,
+	// as choosing a file loads the file.
+	if f != nil && f.chat != nil && f.chat != a.chatActive() {
+		if i := a.chatIndexOf(f.chat); i >= 0 {
+			a.chatSelect(i)
+		}
+	}
 	splitPreview := a.isSplitDocumentPreview(pane, f)
 	ui.Column(c).Fill().MinWidth(0).Children(func() {
 		if splitPreview {
@@ -975,7 +1001,7 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 				BorderWidth(0, 0, 1, 0).BorderColor(p.edge)
 		} else {
 			a.editorTabStrip(c, p, pane)
-			if !a.zen {
+			if !a.zen && (f == nil || f.chat == nil) {
 				a.breadcrumbOfPane(c, p, f, pane)
 			}
 		}
@@ -985,6 +1011,10 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 			} else {
 				a.welcomeView(c, p)
 			}
+			return
+		}
+		if f.chat != nil {
+			a.agentCenterView(c, p)
 			return
 		}
 		if note, ok := a.stale[f.path]; ok {
@@ -1094,6 +1124,9 @@ func (a *app) editorTabStrip(c *ui.Context, p palette, pane int) {
 					overflow.Menu(func(m *ui.Menu) {
 						for i, tab := range tabs {
 							name := filepath.Base(tab.path)
+							if tab.chat != nil {
+								name = a.chatTitleOf(tab.chat)
+							}
 							if m.Item(name).Chosen() {
 								a.focusPaneTab(pane, i)
 							}
@@ -1181,15 +1214,6 @@ func (a *app) bottomStrip(c *ui.Context, p palette) {
 			a.panelButton(c, p, item, active, func() {
 				a.showBottom = true
 				a.bottomTab = item.ID
-				if item.ID == "worktrees" {
-					a.loadWorktrees()
-				}
-				if item.ID == "stashes" {
-					a.loadGitStashes()
-				}
-				if item.ID == "blame" {
-					a.showGitBlame()
-				}
 				if item.ID == "todo" && !a.todoLoading {
 					a.scanTodos()
 				}

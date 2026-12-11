@@ -9,6 +9,9 @@ import (
 // name the user gave it, and whether it is pinned above the others.
 // https://github.com/dstrml/wu
 type Chat struct {
+	// ID is the conversation ID Vael gives it, apart from the ID the
+	// agent's ACP session has.
+	ID             string `json:"id,omitempty"`
 	Title          string `json:"title,omitempty"`
 	Pinned         bool   `json:"pinned,omitempty"`
 	CreatedByVael  bool   `json:"createdByVael,omitempty"`

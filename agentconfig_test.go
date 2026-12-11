@@ -156,12 +156,205 @@ func TestTheAgentModelChipChooses(t *testing.T) {
 	}
 }
 
+// TestTheModelChoicesOpenAboveTheChip covers the selectors by the box:
+// their lists rise from the chip rather than covering the conversation.
+func TestTheModelChoicesOpenAboveTheChip(t *testing.T) {
+	a, _ := startAgentHelper(t)
+	defer a.stopAgent()
+	a.rightPanel, a.rightSection = true, "agent"
+	tt := ui.NewTester(a.view, 1280, 840)
+	tt.Frame()
+	chip, ok := tt.Find("模型：Fast")
+	if !ok {
+		t.Fatalf("the chip is not drawn: %v", tt.Texts())
+	}
+	if err := tt.Click("模型：Fast"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	choice, ok := tt.Find("选择 Smart")
+	if !ok {
+		t.Fatalf("the choices are not drawn: %v", tt.Texts())
+	}
+	if choice.Y+choice.H > chip.Y {
+		t.Fatalf("the choices open below the chip: choice %+v, chip %+v", choice, chip)
+	}
+}
+
+// TestALongModelListFilters covers a selector with more than ten values:
+// the list offers a filter, and keeps only the values that match it.
+func TestALongModelListFilters(t *testing.T) {
+	a := newApp()
+	defer a.shutdown()
+	a.root = t.TempDir()
+	a.rightPanel, a.rightSection = true, "agent"
+	a.ensureChats()
+	choices := make([]acpConfigChoice, 0, 12)
+	for i := 0; i < 12; i++ {
+		name := "model-" + string(rune('a'+i))
+		if i == 7 {
+			name = "needle-model"
+		}
+		choices = append(choices, acpConfigChoice{Value: name, Name: name})
+	}
+	a.agentConfig = []acpConfigOption{{
+		ID: "model", Name: "Model", Type: "select",
+		CurrentValue: json.RawMessage(`"model-a"`), Options: choices,
+	}}
+	a.agentOptionOpen = "model"
+	a.agentConfigQuery = "needle"
+	tt := ui.NewTester(a.view, 1280, 840)
+	tt.Frame()
+	if _, ok := tt.Find("过滤选项"); !ok {
+		t.Fatalf("the long list has no filter: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("选择 needle-model"); !ok {
+		t.Fatalf("the matching value is missing: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("选择 model-b"); ok {
+		t.Fatalf("a value that does not match is still there: %v", tt.Texts())
+	}
+}
+
+// TestAnAgentThatRejectsMCPStartsWithoutIt covers the Agents that answer
+// session/new with Invalid params when they are handed the editor's MCP
+// server: the session is made again without it, and the conversation runs.
+func TestAnAgentThatRejectsMCPStartsWithoutIt(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 VAEL_ACP_REJECT_MCP=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.startAgent()
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	found := false
+	for _, line := range a.agentLines {
+		if strings.Contains(line.Text, "不接受编辑器的 MCP 工具") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the fallback is not said: %+v", a.agentLines)
+	}
+}
+
+// TestAFailedStartIsNotRetriedByChoosingTheTab covers a start that keeps
+// failing: opening the conversation again shows the error it has instead
+// of starting another ACP instance.
+func TestAFailedStartIsNotRetriedByChoosingTheTab(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 VAEL_ACP_FAIL_NEW=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.startAgent()
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "连接失败" && !a.agentStarting })
+	starts := 0
+	for _, line := range a.agentLines {
+		if strings.HasPrefix(line.Text, "启动 Helper") {
+			starts++
+		}
+	}
+	a.ensureChatAgent(a.chatActive())
+	if a.agentStarting || a.agentConn != nil {
+		t.Fatal("choosing the tab started the failed Agent again")
+	}
+	after := 0
+	for _, line := range a.agentLines {
+		if strings.HasPrefix(line.Text, "启动 Helper") {
+			after++
+		}
+	}
+	if after != starts {
+		t.Fatalf("the failed start ran again: %d, not %d", after, starts)
+	}
+}
+
+// TestAnAgentThatRejectsTheTypeFieldChangesItsModel covers the Agents
+// such as Oni3 that validate set_config_option strictly: the request has
+// only the session, the option and its value, with no extra type field.
+func TestAnAgentThatRejectsTheTypeFieldChangesItsModel(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 VAEL_ACP_STRICT_CONFIG=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.startAgent()
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	model := configOf(a.agentConfig, "model")
+	if model == nil {
+		t.Fatalf("the model selector is missing: %+v", a.agentConfig)
+	}
+	a.setAgentConfig(*model, "smart")
+	pumpUntil(t, queue, func() bool {
+		current := configOf(a.agentConfig, "model")
+		return current != nil && current.CurrentName() == "Smart"
+	})
+}
+
+// TestTheAgentSettingsShowTheProbedVersionAndChoices covers the settings
+// after the startup probe: the CLI version, and the choices a new session
+// of that Agent offers.
+func TestTheAgentSettingsShowTheProbedVersionAndChoices(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.shutdown()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agents.Default = "Helper"
+	a.agentSettingsSelected = "Helper"
+	a.settingsOpen, a.settingsSection = true, settingsAgent
+	a.probeAgent("Helper")
+	pumpUntil(t, queue, func() bool {
+		probe := a.agentProbes["Helper"]
+		return probe != nil && !probe.loading && probe.version == "1" && len(probe.config) > 0
+	})
+	tt := ui.NewTester(a.view, 1280, 840)
+	tt.Frame()
+	for _, text := range []string{"CLI 版本", "1", "新任务", "模型"} {
+		if _, ok := tt.Find(text); !ok {
+			t.Fatalf("%q is missing from the Agent settings: %v", text, tt.Texts())
+		}
+	}
+}
+
+// TestANewSessionStartsWithTheAgentDefaults covers the default model the
+// settings keep: the new session is moved to it as it starts.
+func TestANewSessionStartsWithTheAgentDefaults(t *testing.T) {
+	a, queue := startAgentHelper(t)
+	defer a.stopAgent()
+	agent := a.agentByName("Helper")
+	if agent == nil {
+		t.Fatal("the Helper agent is missing")
+	}
+	a.stopAgent()
+	agent.Defaults = map[string]any{"model": "smart"}
+	a.startAgent()
+	pumpUntil(t, queue, func() bool {
+		model := configOf(a.agentConfig, "model")
+		return a.agentStatus == "已连接" && model != nil && model.CurrentName() == "Smart"
+	})
+}
+
 func TestTheAgentPanelDrawsThoughtsToolsAndCode(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
+	a.ensureChats()
+	a.chatActive().draft = false
 	a.agentLines = []agentLine{
 		{Kind: "thought", Text: "先看看文件。\n再决定怎么改。", Collapsed: true},
 		{Kind: "tool", Text: "读取 main.go", ToolKind: "read", State: "completed", Detail: "main.go: 3 行"},
@@ -220,6 +413,8 @@ func TestThePermissionShowsWhatItAsks(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
+	a.ensureChats()
+	a.chatActive().draft = false
 	a.agentPending = []acpPending{{id: 7, ask: ask}}
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
@@ -398,5 +593,143 @@ func TestTheAgentContentIsAllHis(t *testing.T) {
 	}
 	if _, ok := tt.Find("你"); !ok {
 		t.Fatalf("the user is not named: %v", tt.Texts())
+	}
+}
+
+// TestAConversationStartsItsOwnAgentWhenThePanelChoosesAnother covers a
+// conversation whose agent stopped: reopening it runs the agent it
+// belongs to, never the one the panel happens to name last.
+func TestAConversationStartsItsOwnAgentWhenThePanelChoosesAnother(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.agents.Add(workspace.Agent{Name: "Other", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.ensureChats()
+	tab := a.chatActive()
+	tab.agent = "Helper"
+	a.startAgent()
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	a.stopAgent()
+	a.agentChosen = "Other"
+	a.sendAgentText("继续")
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	if a.agentActiveName != "Helper" || a.agentChosen != "Helper" {
+		t.Fatalf("the conversation ran %q, the panel's choice %q", a.agentActiveName, a.agentChosen)
+	}
+	for _, line := range a.agentLines {
+		if strings.Contains(line.Text, "启动 Other") {
+			t.Fatalf("the panel's agent started in the conversation: %+v", a.agentLines)
+		}
+	}
+}
+
+// TestEachConversationRunsItsOwnAgent covers the independence of the
+// tabs: opening another conversation starts a second ACP instance and
+// leaves the first one running.
+func TestEachConversationRunsItsOwnAgent(t *testing.T) {
+	a, queue := startAgentHelper(t)
+	defer a.shutdown()
+	first := a.chatActive()
+	if first.rt.conn == nil {
+		t.Fatal("the first conversation has no agent")
+	}
+	a.chatNew()
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	second := a.chatActive()
+	if second == first || second.rt.conn == nil {
+		t.Fatal("the second conversation did not start its own agent")
+	}
+	if second.rt.conn == first.rt.conn {
+		t.Fatal("the two conversations share one ACP instance")
+	}
+	a.chatSelect(a.chatIndexOf(first))
+	if a.agentConn != first.rt.conn || a.agentStatus != "已连接" {
+		t.Fatal("choosing the first conversation did not keep its agent")
+	}
+	if first.rt.conn == nil || second.rt.conn == nil {
+		t.Fatal("one of the agents stopped when the other was chosen")
+	}
+}
+
+// TestANewConversationKeepsTheComposerUntilTheUserWrites covers the start
+// of a conversation: whatever the agent says while it starts stays out of
+// the middle, and the first message brings the stream.
+func TestANewConversationKeepsTheComposerUntilTheUserWrites(t *testing.T) {
+	a, queue := startAgentHelper(t)
+	defer a.stopAgent()
+	a.rightPanel, a.rightSection = true, "agent"
+	tt := ui.NewTester(a.view, 1280, 840)
+	tt.Frame()
+	if _, ok := tt.Find("开始新对话"); !ok {
+		t.Fatalf("the composer is not in the middle: %v", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "已就绪。") {
+			t.Fatalf("the startup notes show before the user writes: %v", tt.Texts())
+		}
+	}
+	if err := tt.Click("Agent 输入"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("你好")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	pumpUntil(t, queue, func() bool { return !a.agentBusy && agentSays(a.agentLines, "agent", "你好") })
+	tt.Frame()
+	if _, ok := tt.Find("开始新对话"); ok {
+		t.Fatalf("the stream did not take the place of the composer: %v", tt.Texts())
+	}
+}
+
+// TestWritingWhileTheAgentStartsIsSentWhenItIsReady covers a message sent
+// before the session exists: it waits, rather than getting lost or asking
+// the user to start the agent first.
+func TestWritingWhileTheAgentStartsIsSentWhenItIsReady(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.ensureChats()
+	a.agentInput = "启动时写下的话"
+	a.sendToAgent()
+	if len(a.chatActive().outbox) != 1 || strings.TrimSpace(a.agentInput) != "" {
+		t.Fatalf("the message did not wait for the session: %+v %q", a.chatActive().outbox, a.agentInput)
+	}
+	pumpUntil(t, queue, func() bool { return agentSays(a.agentLines, "you", "启动时写下的话") })
+	if len(a.chatActive().outbox) != 0 {
+		t.Fatalf("the message stayed in the outbox: %+v", a.chatActive().outbox)
+	}
+}
+
+// TestOpeningASessionStartsItsAgent covers choosing a conversation: its
+// agent runs without the user pressing a start button.
+func TestOpeningASessionStartsItsAgent(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	defer a.stopAgent()
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	tab := &chatTab{id: "chat-open", title: "打开即启动", agent: "Helper",
+		draft: true, state: blankChatState()}
+	a.chatTabs, a.chatSel = []*chatTab{tab}, 0
+	a.openChatTab(tab)
+	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	if a.agentConn == nil {
+		t.Fatal("opening the session did not start its agent")
 	}
 }

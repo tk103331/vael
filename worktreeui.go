@@ -239,7 +239,7 @@ func (a *app) switchWorktree(worktree workspace.Worktree) {
 }
 
 func (a *app) showWorktrees() {
-	a.showBottom, a.bottomTab = true, "worktrees"
+	a.showBottom, a.bottomTab, a.gitTab = true, "git", "worktrees"
 	a.loadWorktrees()
 }
 
@@ -302,7 +302,7 @@ func (a *app) loadWorktreeChanges(items []workspace.Worktree, generation int) {
 }
 
 func (a *app) worktreeView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().MinHeight(0).Gap(6).Padding(8).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(6).Padding(8).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "仓库 Worktree").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
 			if quiet(c, "新建…", a.gitBusy, p) {

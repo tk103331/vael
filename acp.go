@@ -51,8 +51,9 @@ type acpInitialize struct {
 		// SessionCapabilities.list is an empty object when the agent
 		// supports listing its sessions.
 		SessionCapabilities struct {
-			List json.RawMessage `json:"list"`
-			Fork json.RawMessage `json:"fork"`
+			List  json.RawMessage `json:"list"`
+			Fork  json.RawMessage `json:"fork"`
+			Close json.RawMessage `json:"close"`
 		} `json:"sessionCapabilities"`
 	} `json:"agentCapabilities"`
 	AgentInfo struct {
@@ -196,6 +197,12 @@ type acpSessionList struct {
 // an empty object for "list" means it does.
 func (i acpInitialize) canListSessions() bool {
 	raw := strings.TrimSpace(string(i.AgentCapabilities.SessionCapabilities.List))
+	return raw != "" && raw != "null"
+}
+
+// canCloseSessions tells whether the agent said it supports session/close.
+func (i acpInitialize) canCloseSessions() bool {
+	raw := strings.TrimSpace(string(i.AgentCapabilities.SessionCapabilities.Close))
 	return raw != "" && raw != "null"
 }
 
