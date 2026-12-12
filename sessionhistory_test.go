@@ -105,6 +105,10 @@ func TestTheImportAgentStartsOnce(t *testing.T) {
 	a.agentImportOpen = true
 	a.openImportAgent()
 	pumpUntil(t, queue, func() bool { return a.importConn != nil && !a.importLoading })
+	probe := a.agentProbes["Helper"]
+	if probe == nil || probe.conn == nil || a.importConn != probe.conn {
+		t.Fatal("the import list did not use the probed ACP process")
+	}
 	conn, run := a.importConn, a.importRun
 	a.agentImportOpen = false
 	a.agentImportOpen = true
@@ -172,6 +176,9 @@ func TestImportingAgentSessionRecordsItsAgentAndID(t *testing.T) {
 		t.Fatal(err)
 	}
 	pumpUntil(t, queue, func() bool { return len(a.importSessions) > 0 })
+	if probe := a.agentProbes["Helper"]; probe == nil || probe.conn == nil || a.importConn != probe.conn {
+		t.Fatal("the imported list did not keep the ACP process")
+	}
 	tt.Frame()
 	if err := tt.Click("导入"); err != nil {
 		t.Fatal(err)

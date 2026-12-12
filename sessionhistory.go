@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"vael/internal/core"
 )
 
 // The sessions an agent knows about, as ACP names them: the button in the
@@ -72,97 +70,31 @@ func (a *app) chooseImportAgent(name string) {
 // startImportAgent starts an agent only to ask it for its sessions; the
 // conversations of the tabs keep their own ACP instances.
 func (a *app) startImportAgent(name string) {
-	if name == a.agentImportName && (a.importConn != nil || a.importStarting) {
+	if name == "" || a.agents.Chosen(name) == nil {
 		return
 	}
-	chosen := a.agents.Chosen(name)
-	if chosen == nil {
+	if name == a.agentImportName && (a.importConn != nil || a.importStarting) {
 		return
 	}
 	a.stopImportAgent()
 	a.agentImportName = name
 	a.importQuery = ""
-	a.importStarting = true
-	a.importLoading = true
-	a.importErr = ""
-	a.importCanList = false
-	a.importRun++
-	run := a.importRun
-	ctx, cancel := context.WithCancel(context.Background())
-	a.importCancel = cancel
-	command, projectRoot := chosen.Command, a.root
-	connection := a.connection
-	go func() {
-		handler := func(message acpMessage) {}
-		var conn *acpConn
-		var err error
-		if connection != nil {
-			var process core.Command
-			process, err = connection.AgentCommand(command, chosen.Env)
-			if err == nil {
-				conn, err = startACPProcess(ctx, exec.CommandContext(ctx, process.Program, process.Args...), handler)
-			}
-		} else {
-			conn, err = startACP(ctx, command, chosen.Env, handler)
-		}
-		if err != nil {
-			a.update(func() {
-				if run != a.importRun {
-					return
-				}
-				a.importStarting, a.importLoading = false, false
-				a.importErr = err.Error()
-				a.importCancel = nil
-				cancel()
-			})
-			return
-		}
-		var init acpInitialize
-		err = conn.call(ctx, "initialize", map[string]any{
-			"protocolVersion": acpProtocolVersion,
-			"clientCapabilities": map[string]any{
-				"fs":      map[string]any{"readTextFile": false, "writeTextFile": false},
-				"session": map[string]any{},
-			},
-			"clientInfo": map[string]any{"name": "Vael", "version": core.Version},
-		}, &init)
-		a.update(func() {
-			if run != a.importRun {
-				conn.close()
-				return
-			}
-			a.importStarting = false
-			if err != nil {
-				a.importLoading = false
-				a.importErr = err.Error()
-				a.importCancel = nil
-				conn.close()
-				cancel()
-				return
-			}
-			a.importConn = conn
-			a.importCanList = init.canListSessions()
-			if !a.importCanList {
-				a.importLoading = false
-				a.importErr = "这个 Agent 不支持列出会话（session/list）。"
-				return
-			}
-			a.loadImportSessionsWith(conn, run, projectRoot)
-		})
-	}()
+	probe := a.agentProbes[name]
+	if probe != nil && probe.conn != nil && !probe.loading {
+		a.attachImportProbe(name)
+		return
+	}
+	a.importStarting, a.importLoading = true, true
+	if probe == nil || (!probe.loading && probe.conn == nil) {
+		a.probeAgent(name)
+	}
 }
 
-// stopImportAgent ends the agent started for the import list.
+// stopImportAgent lets go of the import list; the ACP process itself
+// stays cached with the probe that started it.
 func (a *app) stopImportAgent() {
 	a.importRun++
-	if a.importCancel != nil {
-		a.importCancel()
-		a.importCancel = nil
-	}
-	if a.importConn != nil {
-		a.importConn.close()
-		a.importConn = nil
-	}
+	a.importConn = nil
 	a.importStarting, a.importLoading = false, false
 	a.importErr = ""
 	a.importCanList = false

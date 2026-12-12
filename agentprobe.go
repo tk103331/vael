@@ -15,6 +15,9 @@ type agentProbe struct {
 	version string
 	config  []acpConfigOption
 	modes   []acpMode
+	conn    *acpConn
+	cancel  context.CancelFunc
+	canList bool
 	loading bool
 	err     string
 }
@@ -39,8 +42,9 @@ func (a *app) ensureAgentProbes() {
 	}
 }
 
-// probeAgent starts an Agent only to ask it who it is and what a new
-// session offers; the probe process is closed afterwards.
+// probeAgent starts an Agent and keeps its ACP process, asking it who it
+// is and what a new session offers; the settings and the import list reuse
+// that process.
 func (a *app) probeAgent(name string) {
 	agent := a.agentByName(name)
 	if agent == nil {
@@ -49,10 +53,19 @@ func (a *app) probeAgent(name string) {
 	if a.agentProbes == nil {
 		a.agentProbes = map[string]*agentProbe{}
 	}
-	if probe := a.agentProbes[name]; probe != nil && probe.loading {
-		return
+	if old := a.agentProbes[name]; old != nil {
+		if old.loading {
+			return
+		}
+		a.closeAgentProbe(name)
 	}
-	a.agentProbes[name] = &agentProbe{loading: true}
+	probe := &agentProbe{loading: true}
+	a.agentProbes[name] = probe
+	if a.agentImportOpen && a.agentImportName == name {
+		a.importStarting, a.importLoading = true, true
+		a.importConn, a.importCanList, a.importSessions = nil, false, nil
+		a.importErr = ""
+	}
 	cwd := a.root
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -60,7 +73,8 @@ func (a *app) probeAgent(name string) {
 	copy := *agent
 	connection := a.connection
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		procCtx, procCancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithTimeout(procCtx, 25*time.Second)
 		defer cancel()
 		handler := func(message acpMessage) {}
 		var conn *acpConn
@@ -69,16 +83,16 @@ func (a *app) probeAgent(name string) {
 			var process core.Command
 			process, err = connection.AgentCommand(copy.Command, copy.Env)
 			if err == nil {
-				conn, err = startACPProcess(ctx, exec.CommandContext(ctx, process.Program, process.Args...), handler)
+				conn, err = startACPProcess(procCtx, exec.CommandContext(procCtx, process.Program, process.Args...), handler)
 			}
 		} else {
-			conn, err = startACP(ctx, copy.Command, copy.Env, handler)
+			conn, err = startACP(procCtx, copy.Command, copy.Env, handler)
 		}
 		if err != nil {
-			a.update(func() { a.finishAgentProbe(name, "", nil, nil, err) })
+			procCancel()
+			a.update(func() { a.finishAgentProbe(name, probe, "", nil, nil, false, err) })
 			return
 		}
-		defer conn.close()
 		var init acpInitialize
 		err = conn.call(ctx, "initialize", map[string]any{
 			"protocolVersion":    acpProtocolVersion,
@@ -86,44 +100,110 @@ func (a *app) probeAgent(name string) {
 			"clientInfo":         map[string]any{"name": "Vael", "version": core.Version},
 		}, &init)
 		if err != nil {
-			a.update(func() { a.finishAgentProbe(name, "", nil, nil, err) })
+			conn.close()
+			procCancel()
+			a.update(func() { a.finishAgentProbe(name, probe, "", nil, nil, false, err) })
 			return
 		}
-		a.update(func() {
-			if probe := a.agentProbes[name]; probe != nil {
-				probe.version = init.AgentInfo.Version
-			}
-		})
-		session, _, err := newAgentSession(ctx, conn, cwd, []any{})
-		if err != nil {
-			a.update(func() { a.finishAgentProbe(name, init.AgentInfo.Version, nil, nil, err) })
+		canList := init.canListSessions()
+		session, _, sessionErr := newAgentSession(ctx, conn, cwd, []any{})
+		if sessionErr != nil {
+			// The process still lists sessions; only the new-session
+			// choices are unknown.
+			a.update(func() {
+				if a.agentProbes[name] != probe {
+					conn.close()
+					procCancel()
+					return
+				}
+				probe.conn, probe.cancel, probe.canList = conn, procCancel, canList
+				a.finishAgentProbe(name, probe, init.AgentInfo.Version, nil, nil, canList, sessionErr)
+			})
 			return
 		}
 		if session.SessionID != "" && init.canCloseSessions() {
 			_ = conn.call(ctx, "session/close", map[string]any{"sessionId": session.SessionID}, nil)
 		}
 		a.update(func() {
-			a.finishAgentProbe(name, init.AgentInfo.Version, session.ConfigOptions,
-				session.Modes.AvailableModes, nil)
+			if a.agentProbes[name] != probe {
+				conn.close()
+				procCancel()
+				return
+			}
+			probe.conn, probe.cancel = conn, procCancel
+			a.finishAgentProbe(name, probe, init.AgentInfo.Version, session.ConfigOptions,
+				session.Modes.AvailableModes, canList, nil)
 		})
 	}()
 }
 
-func (a *app) finishAgentProbe(name, version string, config []acpConfigOption, modes []acpMode, err error) {
-	probe := a.agentProbes[name]
-	if probe == nil {
-		probe = &agentProbe{}
-		a.agentProbes[name] = probe
+func (a *app) finishAgentProbe(name string, probe *agentProbe, version string, config []acpConfigOption, modes []acpMode, canList bool, err error) {
+	if a.agentProbes[name] != probe || probe == nil {
+		if probe != nil && probe.conn != nil {
+			probe.conn.close()
+		}
+		return
 	}
 	probe.loading = false
 	if version != "" {
 		probe.version = version
 	}
-	probe.config, probe.modes = config, modes
+	probe.config, probe.modes, probe.canList = config, modes, canList
 	if err != nil {
 		probe.err = err.Error()
 	} else {
 		probe.err = ""
+	}
+	a.attachImportProbe(name)
+}
+
+// attachImportProbe lets the import list use the ACP process the probe
+// keeps, for the Agent the list is showing.
+func (a *app) attachImportProbe(name string) {
+	if !a.agentImportOpen || a.agentImportName != name {
+		return
+	}
+	probe := a.agentProbes[name]
+	if probe == nil {
+		return
+	}
+	a.importStarting = false
+	if probe.conn == nil {
+		a.importConn, a.importCanList, a.importLoading = nil, false, false
+		a.importErr = probe.err
+		return
+	}
+	a.importConn, a.importCanList = probe.conn, probe.canList
+	a.importLoading = false
+	a.importErr = ""
+	if !probe.canList {
+		return
+	}
+	if len(a.importSessions) == 0 {
+		a.loadImportSessions()
+	}
+}
+
+// closeAgentProbe ends the process a probe keeps and forgets it.
+func (a *app) closeAgentProbe(name string) {
+	probe := a.agentProbes[name]
+	if probe == nil {
+		return
+	}
+	if probe.conn != nil {
+		probe.conn.close()
+	}
+	if probe.cancel != nil {
+		probe.cancel()
+	}
+	delete(a.agentProbes, name)
+}
+
+// stopAgentProbes ends every ACP process kept for the settings and the
+// import list.
+func (a *app) stopAgentProbes() {
+	for name := range a.agentProbes {
+		a.closeAgentProbe(name)
 	}
 }
 

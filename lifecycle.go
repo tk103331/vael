@@ -296,6 +296,7 @@ func (a *app) shutdown() {
 		a.stopAgentFor(tab)
 	}
 	a.stopImportAgent()
+	a.stopAgentProbes()
 	a.stopAgent()
 	a.stopLSP()
 	if a.debug != nil {

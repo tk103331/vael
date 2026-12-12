@@ -108,7 +108,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 		// The window keeps one height, whatever a section holds: the
 		// room the content does not need is empty, and what it needs
 		// past the room scrolls.
-		ui.Column(c).Width(760).Height(560).Padding(20).Gap(12).Children(func() {
+		ui.Column(c).Width(900).Height(620).Padding(20).Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 				ui.Text(c, "设置").FontSize(17).FontWeight(650)
 				ui.Box(c).Grow(1)
@@ -147,6 +147,13 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							}
 						}
 					})
+					if a.settingsSection == settingsAgent {
+						a.agentsSettings(c, p)
+						if a.settingsQuery != "" && a.settingsShown == 0 {
+							ui.Text(c, "没有匹配的设置。").FontSize(11.5).TextColor(p.muted).Padding(10, 8)
+						}
+						return
+					}
 					ui.Scroll(c).FillWidth().FillHeight().Children(func() {
 						// Scrollbars overlay the scroll view; keep trailing row
 						// controls clear of the bar.
@@ -158,8 +165,6 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 								a.environmentsSettings(c, p)
 							case settingsLSP:
 								a.lspSettingsView(c, p)
-							case settingsAgent:
-								a.agentsSettings(c, p)
 							case settingsPlugin:
 								a.pluginSettings(c, p)
 							case settingsAbout:
@@ -482,7 +487,7 @@ func (a *app) agentsSettings(c *ui.Context, p palette) {
 	if !a.settingsCustomAllowed(settingsAgent) {
 		return
 	}
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+	ui.Column(c).FillWidth().FillHeight().MinHeight(0).Gap(10).Children(func() {
 		ui.Text(c, "Agent 通过 ACP（Agent Client Protocol）在你自己的机器上启动，"+
 			"在你的项目里开会话：读写文件、运行命令都在本机完成。").
 			FontSize(10.5).TextColor(p.muted)
@@ -688,7 +693,7 @@ func (a *app) agentSettingsDetail(c *ui.Context, p palette, agent workspace.Agen
 				a.agents.Default = ""
 			}
 			a.agents.Remove(agent.Name)
-			delete(a.agentProbes, agent.Name)
+			a.closeAgentProbe(agent.Name)
 			if a.agentSettingsSelected == agent.Name {
 				a.agentSettingsSelected = ""
 			}
@@ -730,6 +735,8 @@ func (a *app) agentDefaultRow(c *ui.Context, p palette, name string, option acpC
 	if label == "" {
 		label = option.ID
 	}
+	key := name + "\x1f" + option.ID
+	open := a.agentDefaultOpen && a.agentDefaultKey == key
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, label).FontSize(11).TextColor(p.text)
@@ -738,51 +745,121 @@ func (a *app) agentDefaultRow(c *ui.Context, p palette, name string, option acpC
 					SingleLine().Ellipsis("…")
 			}
 		})
-		pick := "默认"
-		if option.IsBoolean() {
-			if on, ok := agentDefaultBool(agent.Defaults[option.ID]); ok {
-				if on {
-					pick = "开"
-				} else {
-					pick = "关"
-				}
-			}
-		} else {
-			for _, choice := range option.Options {
-				if choice.Value == agent.Defaults[option.ID] {
-					pick = choice.Name
-					break
-				}
-			}
+		pick := agentDefaultName(agent, option)
+		b := ui.ButtonBase(c).Width(190).Height(26).Padding(0, 8).Gap(6).
+			Radius(5).AlignItems(ui.Center).Label("默认 " + label + "：" + pick)
+		if open {
+			b.Background(p.selected)
+		} else if b.Hovered() {
+			b.Background(p.edge)
 		}
-		names := []string{"默认"}
-		if option.IsBoolean() {
-			names = append(names, "开", "关")
-		} else {
-			for _, choice := range option.Options {
-				names = append(names, choice.Name)
-			}
-		}
-		next := pick
-		if ui.Select(c, &next, names).Width(190).Label("默认 " + label).Changed() {
-			if agent.Defaults == nil {
-				agent.Defaults = map[string]any{}
-			}
-			if next == "默认" {
-				delete(agent.Defaults, option.ID)
-			} else if option.IsBoolean() {
-				agent.Defaults[option.ID] = next == "开"
+		b.Children(func() {
+			ui.Text(c, pick).FontSize(10.5).TextColor(p.text).Grow(1).MinWidth(0).
+				SingleLine().Ellipsis("…")
+			ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
+		})
+		if b.Clicked() {
+			if open {
+				a.agentDefaultOpen = false
 			} else {
-				for _, choice := range option.Options {
-					if choice.Name == next {
-						agent.Defaults[option.ID] = choice.Value
-						break
-					}
-				}
+				a.agentDefaultOpen, a.agentDefaultKey = true, key
+				a.agentDefaultQuery = ""
 			}
-			a.saveAgents()
+		}
+		if open {
+			ui.Popover(c, b, &a.agentDefaultOpen, func() {
+				a.agentDefaultMenu(c, p, agent, option)
+			})
 		}
 	})
+}
+
+// agentDefaultMenu lists the values a new session may start with, with
+// "默认" meaning the Agent's own value.
+func (a *app) agentDefaultMenu(c *ui.Context, p palette, agent *workspace.Agent, option acpConfigOption) {
+	ui.Column(c).Width(230).Padding(6).Gap(2).Children(func() {
+		ui.Text(c, option.Name).FontSize(10.5).FontWeight(650).TextColor(p.muted).Padding(4, 4)
+		choices := []acpConfigChoice{}
+		if option.IsBoolean() {
+			choices = append(choices, acpConfigChoice{Name: "开", Value: "true"}, acpConfigChoice{Name: "关", Value: "false"})
+		} else {
+			choices = append(choices, option.Options...)
+		}
+		if len(choices) > 10 {
+			ui.TextInput(c, &a.agentDefaultQuery).FillWidth().Height(26).Padding(2, 6).
+				Placeholder("过滤选项…").Label("过滤默认值")
+			choices = filterConfigChoices(choices, a.agentDefaultQuery)
+		}
+		rows := append([]acpConfigChoice{{Name: "默认"}}, choices...)
+		ui.Scroll(c).FillWidth().MaxHeight(240).Children(func() {
+			ui.Column(c).FillWidth().Gap(1).Children(func() {
+				for _, choice := range rows {
+					choice := choice
+					chosen := agentDefaultChoiceChosen(*agent, option, choice)
+					row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Gap(6).
+						Radius(5).AlignItems(ui.Center).Label("默认值 " + choice.Name)
+					if row.Hovered() {
+						row.Background(p.edge)
+					}
+					row.Children(func() {
+						ui.Text(c, choice.Name).FontSize(11).TextColor(p.text).Grow(1).
+							MinWidth(0).SingleLine().Ellipsis("…")
+						if chosen {
+							ui.Icon(c, checkIcon).Size(11, 11).TextColor(p.accent)
+						}
+					})
+					if row.Clicked() {
+						if agent.Defaults == nil {
+							agent.Defaults = map[string]any{}
+						}
+						if choice.Name == "默认" {
+							delete(agent.Defaults, option.ID)
+						} else if option.IsBoolean() {
+							agent.Defaults[option.ID] = choice.Value == "true"
+						} else {
+							agent.Defaults[option.ID] = choice.Value
+						}
+						a.saveAgents()
+						a.agentDefaultOpen = false
+					}
+				}
+			})
+		})
+	})
+}
+
+func agentDefaultName(agent *workspace.Agent, option acpConfigOption) string {
+	value := agent.Defaults[option.ID]
+	if value == nil {
+		return "默认"
+	}
+	if option.IsBoolean() {
+		if on, ok := agentDefaultBool(value); ok {
+			if on {
+				return "开"
+			}
+			return "关"
+		}
+		return "默认"
+	}
+	for _, choice := range option.Options {
+		if choice.Value == value {
+			return choice.Name
+		}
+	}
+	return "默认"
+}
+
+func agentDefaultChoiceChosen(agent workspace.Agent, option acpConfigOption, choice acpConfigChoice) bool {
+	value := agent.Defaults[option.ID]
+	if choice.Name == "默认" {
+		return value == nil
+	}
+	if option.IsBoolean() {
+		on, ok := agentDefaultBool(value)
+		return ok && (on && choice.Value == "true" || !on && choice.Value == "false")
+	}
+	return choice.Value == value
 }
 
 func agentMatchesQuery(agent workspace.Agent, query string) bool {
@@ -908,7 +985,7 @@ func (a *app) saveAgentEdit() {
 	a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
 	a.saveAgents()
 	if oldName != name {
-		delete(a.agentProbes, oldName)
+		a.closeAgentProbe(oldName)
 	}
 	a.probeAgent(name)
 }

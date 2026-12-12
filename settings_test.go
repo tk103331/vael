@@ -125,7 +125,7 @@ func TestTheSettingsScrollWhatIsTooLong(t *testing.T) {
 	// Scrolling the section brings in the agents the window cannot hold
 	// at once.
 	for range 4 {
-		tt.Scroll(900, 400, 0, 120)
+		tt.Scroll(420, 400, 0, 120)
 		tt.Frame()
 	}
 	firstAgain, ok := tt.Find("Agent 长长长0")

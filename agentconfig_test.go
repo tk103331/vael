@@ -327,6 +327,16 @@ func TestTheAgentSettingsShowTheProbedVersionAndChoices(t *testing.T) {
 			t.Fatalf("%q is missing from the Agent settings: %v", text, tt.Texts())
 		}
 	}
+	if err := tt.Click("默认 模型：默认"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("默认值 Smart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.agentByName("Helper").Defaults["model"]; got != "smart" {
+		t.Fatalf("the default model was not saved: %v", got)
+	}
 }
 
 // TestANewSessionStartsWithTheAgentDefaults covers the default model the

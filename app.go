@@ -313,6 +313,9 @@ type app struct {
 	agentChosen                      string
 	agentSettingsSelected            string
 	agentSettingsQuery               string
+	agentDefaultOpen                 bool
+	agentDefaultKey                  string
+	agentDefaultQuery                string
 	agentProbes                      map[string]*agentProbe
 	agentMenuOpen                    bool
 	agentConn                        *acpConn
@@ -443,7 +446,6 @@ type app struct {
 	agentImportName                  string
 	agentImportAgentMenu             bool
 	importConn                       *acpConn
-	importCancel                     context.CancelFunc
 	importRun                        int
 	importStarting                   bool
 	importLoading                    bool
