@@ -18,6 +18,24 @@ import (
 	"vael/internal/workspace"
 )
 
+func TestClientWithoutStreaming(t *testing.T) {
+	// Expose only the base transport, as a connection without subscriptions does.
+	client := NewClient(struct{ Transport }{})
+	ctx := t.Context()
+	_, run := client.RunStream(ctx, "", "", 0, nil)
+	_, watch := client.Watch(ctx, nil, nil)
+	_, lsp := client.LSP(ctx, "", "", nil)
+	_, dap := client.DAP(ctx, "", "", nil)
+	_, dial := client.DialDAP(ctx, 1, 0)
+	_, forward := client.Forward(ctx, "localhost", 1)
+	for method, err := range map[string]error{"run": run, "watch": watch, "lsp": lsp, "dap": dap, "dap/tcp": dial, "forward": forward} {
+		var coded *Errorf
+		if !errors.As(err, &coded) || coded.Code != CodeUnsupported || err.Error() != "该连接不支持订阅" {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+}
+
 func streamClient(t *testing.T) *Client {
 	t.Helper()
 	server, client := net.Pipe()

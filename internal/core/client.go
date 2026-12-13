@@ -188,15 +188,19 @@ func (c *Client) Run(ctx context.Context, root, command string, timeout time.Dur
 	return c.RunStream(ctx, root, command, timeout, nil)
 }
 
+func (c *Client) subscribe(ctx context.Context, method string, input params) (Subscription, error) {
+	streaming, ok := c.transport.(Streaming)
+	if !ok {
+		return nil, &Errorf{Code: CodeUnsupported, Err: errors.New("该连接不支持订阅")}
+	}
+	return streaming.Subscribe(ctx, method, input)
+}
+
 // RunStream runs a command in a project directory and hands its output to
 // onOutput as the command prints it, so that a build is shown as it runs.
 // Giving the context up stops the command on the core's side.
 func (c *Client) RunStream(ctx context.Context, root, command string, timeout time.Duration, onOutput func(string)) (workspace.RunResult, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return workspace.RunResult{}, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "run", params{Root: root, Text: command, Interval: int(timeout / time.Millisecond)})
+	subscription, err := c.subscribe(ctx, "run", params{Root: root, Text: command, Interval: int(timeout / time.Millisecond)})
 	if err != nil {
 		return workspace.RunResult{}, err
 	}
@@ -237,11 +241,7 @@ func (c *Client) RunStream(ctx context.Context, root, command string, timeout ti
 // Watch holds the files that the core watches, and tells of the changes it
 // sees. The core pushes them: the editor does not ask again and again.
 func (c *Client) Watch(ctx context.Context, paths []string, before map[string]workspace.Stamp) (*Watch, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return nil, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "watch", params{Paths: paths, Before: before})
+	subscription, err := c.subscribe(ctx, "watch", params{Paths: paths, Before: before})
 	if err != nil {
 		return nil, err
 	}
@@ -288,11 +288,7 @@ type LSP struct {
 // LSP runs a language server in a project directory, and attaches to it.
 // The server lasts until the LSP is closed, which ends its process.
 func (c *Client) LSP(ctx context.Context, root, command string, args []string) (*LSP, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return nil, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "lsp", params{Root: root, Text: command, Args: args})
+	subscription, err := c.subscribe(ctx, "lsp", params{Root: root, Text: command, Args: args})
 	if err != nil {
 		return nil, err
 	}
@@ -325,11 +321,7 @@ type DAP struct {
 // on a port of its own. The adapter lasts until the DAP is closed, which ends its
 // process, and what it started.
 func (c *Client) DAP(ctx context.Context, root, command string, args []string) (*DAP, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return nil, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "dap", params{Root: root, Text: command, Args: args})
+	subscription, err := c.subscribe(ctx, "dap", params{Root: root, Text: command, Args: args})
 	if err != nil {
 		return nil, err
 	}
@@ -339,11 +331,7 @@ func (c *Client) DAP(ctx context.Context, root, command string, args []string) (
 // DialDAP connects to a debug session an adapter of this machine listens for on a
 // port, as DLV does: the port is tried for wait, as the adapter starts.
 func (c *Client) DialDAP(ctx context.Context, port int, wait time.Duration) (*DAP, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return nil, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "dap/tcp", params{Port: port, Wait: int(wait / time.Millisecond)})
+	subscription, err := c.subscribe(ctx, "dap/tcp", params{Port: port, Wait: int(wait / time.Millisecond)})
 	if err != nil {
 		return nil, err
 	}

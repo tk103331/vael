@@ -127,11 +127,7 @@ type Forward struct {
 // Forward opens a TCP connection to a port of the environment the core runs
 // in. The connection lasts until it is closed, or the server closes it.
 func (c *Client) Forward(ctx context.Context, host string, port int) (*Forward, error) {
-	streaming, ok := c.transport.(Streaming)
-	if !ok {
-		return nil, &Errorf{Code: CodeUnsupported, Err: errNoStream}
-	}
-	subscription, err := streaming.Subscribe(ctx, "forward", params{Host: host, Port: port})
+	subscription, err := c.subscribe(ctx, "forward", params{Host: host, Port: port})
 	if err != nil {
 		return nil, err
 	}

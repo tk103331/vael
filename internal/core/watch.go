@@ -3,14 +3,10 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"vael/internal/workspace"
 )
-
-// errNoStream is what a transport that cannot hold subscriptions says.
-var errNoStream = &Errorf{Code: CodeUnsupported, Err: errors.New("该连接不支持订阅")}
 
 // startWatch begins to watch files for the client, and tells it the stream
 // the changes will come on.
