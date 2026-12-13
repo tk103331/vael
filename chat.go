@@ -10,11 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Conversations live in tabs: the panel lists them, and each one is also a
-// tab of the editor beside the files. The fields on app hold the chosen
-// tab's state, so the agent code keeps working unchanged; switching a tab
-// saves and loads them together.
-
+// A conversation owns its state and connection, including while hidden.
+// The editor tab and session list both reference this same object.
 type chatTab struct {
 	id             string
 	title          string
@@ -33,6 +30,7 @@ type chatTab struct {
 	renamed bool
 	// subagent says this tab is the child session the agent opened, and
 	// subState what that child is doing.
+	parent   *chatTab // Originating connection for child and fork notifications.
 	subagent bool
 	subState string
 	// draft marks a conversation the user has not written in yet: it shows
@@ -50,68 +48,63 @@ type chatTab struct {
 // chatRuntime is what a conversation keeps of its own ACP instance: the
 // process, the session it runs, and what that agent can do.
 type chatRuntime struct {
-	conn              *acpConn
-	cancel            context.CancelFunc
-	starting          bool
-	failed            bool
-	run               int
-	activeName        string
-	canLoad           bool
-	canList           bool
-	canFork           bool
-	pendingHistory    *acpSessionInfo
-	pendingKeep       bool
-	sessionsLoaded    bool
-	availableSessions []acpSessionInfo
-	forkPending       string
-	forkUpdates       []acpUpdate
+	conn           *acpConn
+	cancel         context.CancelFunc
+	starting       bool
+	failed         bool
+	run            int
+	activeName     string
+	canLoad        bool
+	canList        bool
+	canFork        bool
+	sessionsLoaded bool
+
+	forkPending string
+	forkUpdates []acpUpdate
 }
 
 type chatState struct {
-	session, status             string
-	lines                       []agentLine
-	input                       string
-	busy                        bool
-	pending                     []acpPending
-	plan                        []acpPlanEntry
-	planOpen                    bool
-	config                      []acpConfigOption
-	modes                       []acpMode
-	modeID                      string
-	sessions                    []acpSessionInfo
-	historyOpen, historyLoading bool
-	historyErr                  string
-	optionOpen                  string
-	scroll                      ui.ScrollState
-	allowed, denied             map[string]string
-	loading                     bool
-	commands                    []acpAvailableCommand
-	refs                        []agentRef
-	queue                       []agentQueued
-	used, size                  int64
-	cost                        float64
-	costCurrency                string
-	usageWarned                 bool
-	command                     string
-	mentionOpen                 bool
-	mentionQuery                string
-	mentionDir                  bool
-	dismissed                   string
-	caret                       int
-	caretPending                int
+	session, status string
+	lines           []agentLine
+	input           string
+	busy            bool
+	pending         []acpPending
+	plan            []acpPlanEntry
+	planOpen        bool
+	config          []acpConfigOption
+	modes           []acpMode
+	modeID          string
+
+	historyLoading bool
+
+	optionOpen      string
+	scroll          ui.ScrollState
+	allowed, denied map[string]string
+	loading         bool
+	commands        []acpAvailableCommand
+	refs            []agentRef
+	queue           []agentQueued
+	used, size      int64
+	cost            float64
+	costCurrency    string
+	usageWarned     bool
+	command         string
+	mentionOpen     bool
+	mentionQuery    string
+	mentionDir      bool
+	dismissed       string
+	caret           int
+	caretPending    int
 }
 
 func (a *app) ensureChats() {
 	if len(a.chatTabs) > 0 {
-		if a.chatSel < 0 || a.chatSel >= len(a.chatTabs) {
-			a.chatSel = len(a.chatTabs) - 1
-		}
 		return
 	}
-	tab := &chatTab{id: a.nextChatID(), title: "新对话", agent: a.chosenAgentName(),
-		updated: time.Now().Format(time.RFC3339), state: a.chatState(), draft: true}
+	tab := a.chat
+	tab.id, tab.title, tab.agent = a.nextChatID(), "新对话", a.chosenAgentName()
+	tab.updated, tab.draft = time.Now().Format(time.RFC3339), true
 	a.chatTabs = []*chatTab{tab}
-	a.chatSel = 0
 	a.chatSyncTitle()
 }
 
@@ -120,75 +113,9 @@ func (a *app) nextChatID() string {
 	return fmt.Sprintf("chat-%d", a.chatSeq)
 }
 
-func (a *app) chatState() chatState {
-	return chatState{
-		session: a.agentSession, status: a.agentStatus, lines: a.agentLines,
-		input: a.agentInput, busy: a.agentBusy, pending: a.agentPending,
-		plan: a.agentPlan, planOpen: a.agentPlanOpen, config: a.agentConfig,
-		modes: a.agentModes, modeID: a.agentModeID, sessions: a.agentSessions,
-		historyOpen: a.agentHistoryOpen, historyLoading: a.agentHistoryLoading,
-		historyErr: a.agentHistoryErr, optionOpen: a.agentOptionOpen,
-		scroll: a.agentScroll, allowed: a.agentAllowed, denied: a.agentDenied,
-		loading: a.agentLoading, commands: a.agentCommands, refs: a.agentRefs,
-		queue:        a.agentQueue,
-		used:         a.agentUsed,
-		size:         a.agentSize,
-		cost:         a.agentCost,
-		costCurrency: a.agentCostCurrency,
-		usageWarned:  a.agentUsageWarned,
-		command:      a.agentCommand, mentionOpen: a.agentMentionOpen,
-		mentionQuery: a.agentMentionQuery, mentionDir: a.agentMentionDir,
-		dismissed: a.agentMentionDismissed, caret: a.agentCaret,
-		caretPending: a.agentCaretPending,
-	}
-}
-
-func (a *app) setChatState(s chatState) {
-	a.agentSession, a.agentStatus, a.agentLines = s.session, s.status, s.lines
-	a.agentInput, a.agentBusy, a.agentPending = s.input, s.busy, s.pending
-	a.agentPlan, a.agentPlanOpen, a.agentConfig = s.plan, s.planOpen, s.config
-	a.agentModes, a.agentModeID = s.modes, s.modeID
-	a.agentSessions, a.agentHistoryOpen, a.agentHistoryLoading = s.sessions, s.historyOpen, s.historyLoading
-	a.agentHistoryErr, a.agentOptionOpen, a.agentScroll = s.historyErr, s.optionOpen, s.scroll
-	a.agentAllowed, a.agentDenied, a.agentLoading = s.allowed, s.denied, s.loading
-	a.agentCommands, a.agentRefs, a.agentCommand = s.commands, s.refs, s.command
-	a.agentQueue = s.queue
-	a.agentUsed, a.agentSize = s.used, s.size
-	a.agentCost, a.agentCostCurrency, a.agentUsageWarned = s.cost, s.costCurrency, s.usageWarned
-	a.agentMentionOpen, a.agentMentionQuery, a.agentMentionDir = s.mentionOpen, s.mentionQuery, s.mentionDir
-	a.agentMentionDismissed, a.agentCaret, a.agentCaretPending = s.dismissed, s.caret, s.caretPending
-}
-
-// chatSaveRuntime keeps the ACP instance a conversation runs with it.
-func (a *app) chatSaveRuntime(tab *chatTab) {
-	tab.rt = chatRuntime{
-		conn: a.agentConn, cancel: a.agentCancel, starting: a.agentStarting,
-		failed: a.agentFailed, run: a.agentRun, activeName: a.agentActiveName,
-		canLoad: a.agentCanLoad, canList: a.agentCanList, canFork: a.agentCanFork,
-		pendingHistory: a.agentPendingHistory, sessionsLoaded: a.agentSessionsLoaded,
-		pendingKeep:       a.agentPendingKeep,
-		availableSessions: a.agentAvailableSessions,
-		forkPending:       a.forkPending, forkUpdates: a.forkUpdates,
-	}
-}
-
-// chatLoadRuntime gives over the ACP instance the conversation keeps, as
-// choosing its tab does.
-func (a *app) chatLoadRuntime(tab *chatTab) {
-	rt := tab.rt
-	a.agentConn, a.agentCancel, a.agentStarting = rt.conn, rt.cancel, rt.starting
-	a.agentFailed = rt.failed
-	a.agentRun, a.agentActiveName = rt.run, rt.activeName
-	a.agentCanLoad, a.agentCanList, a.agentCanFork = rt.canLoad, rt.canList, rt.canFork
-	a.agentPendingHistory, a.agentSessionsLoaded = rt.pendingHistory, rt.sessionsLoaded
-	a.agentPendingKeep = rt.pendingKeep
-	a.agentAvailableSessions = rt.availableSessions
-	a.forkPending, a.forkUpdates = rt.forkPending, rt.forkUpdates
-}
-
 func (a *app) chatActive() *chatTab {
 	a.ensureChats()
-	return a.chatTabs[a.chatSel]
+	return a.chat
 }
 
 // chatTabPrefix marks the path of a conversation's tab, so that it lives
@@ -260,42 +187,17 @@ func (a *app) ensureChatAgent(tab *chatTab) {
 	if tab.agent != "" {
 		a.agentChosen = tab.agent
 	}
-	if a.agentConn == nil && !a.agentStarting && !a.agentFailed {
+	if a.chat.rt.conn == nil && !a.chat.rt.starting && !a.chat.rt.failed {
 		a.startAgent()
 		return
 	}
-	if a.agentConn != nil && a.agentSession == "" && !a.agentStarting {
+	if a.chat.rt.conn != nil && a.chat.state.session == "" && !a.chat.rt.starting {
 		a.restartAgentSession()
 		return
 	}
-	if a.agentConn != nil && a.agentCanList && !a.agentSessionsLoaded && !a.agentHistoryLoading {
+	if a.chat.rt.conn != nil && a.chat.rt.canList && !a.chat.rt.sessionsLoaded && !a.chat.state.historyLoading {
 		a.loadAgentSessions()
 	}
-}
-
-// retryChatAgent starts a conversation's agent again after a failure, as
-// the play button and a message do; merely choosing the tab does not.
-func (a *app) retryChatAgent(tab *chatTab) {
-	if tab == nil {
-		return
-	}
-	if a.chatActive() != tab {
-		if i := a.chatIndexOf(tab); i >= 0 {
-			a.chatSelect(i)
-		}
-	}
-	a.agentFailed = false
-	a.ensureChatAgent(tab)
-}
-
-func (a *app) chatSave() {
-	tab := a.chatActive()
-	if tab.agent == "" {
-		tab.agent = a.chosenAgentName()
-	}
-	tab.state = a.chatState()
-	a.chatSaveRuntime(tab)
-	a.chatSyncTitle()
 }
 
 func (a *app) chatTitleOf(tab *chatTab) string {
@@ -307,14 +209,17 @@ func (a *app) chatTitleOf(tab *chatTab) string {
 
 func (a *app) chatSyncTitle() {
 	tab := a.chatActive()
+	if tab.agent == "" {
+		tab.agent = a.chosenAgentName()
+	}
 	if tab.titled {
 		return
 	}
-	for i := len(a.agentLines) - 1; i >= 0; i-- {
-		if a.agentLines[i].Kind != "you" {
+	for i := len(a.chat.state.lines) - 1; i >= 0; i-- {
+		if a.chat.state.lines[i].Kind != "you" {
 			continue
 		}
-		title := strings.Join(strings.Fields(a.agentLines[i].Text), " ")
+		title := strings.Join(strings.Fields(a.chat.state.lines[i].Text), " ")
 		if len([]rune(title)) > 28 {
 			title = string([]rune(title)[:28]) + "…"
 		}
@@ -326,22 +231,10 @@ func (a *app) chatSyncTitle() {
 	}
 }
 
-// chatActivate loads a tab without saving the current one first.
-func (a *app) chatActivate(i int) {
-	if i < 0 || i >= len(a.chatTabs) {
-		return
-	}
-	a.chatSel = i
-	a.setChatState(a.chatTabs[i].state)
-	a.chatLoadRuntime(a.chatTabs[i])
-}
-
 func (a *app) chatSelect(i int) {
-	if i < 0 || i >= len(a.chatTabs) || i == a.chatSel {
-		return
+	if i >= 0 && i < len(a.chatTabs) {
+		a.chat = a.chatTabs[i]
 	}
-	a.chatSave()
-	a.chatActivate(i)
 }
 
 func (a *app) chatNew() {
@@ -350,12 +243,11 @@ func (a *app) chatNew() {
 
 func (a *app) chatNewWithIsolation(isolated bool) {
 	a.ensureChats()
-	a.chatSave()
 	tab := &chatTab{id: a.nextChatID(), title: "新对话", agent: a.chosenAgentName(), updated: time.Now().Format(time.RFC3339), draft: true}
 	tab.isolated = isolated
 	tab.state = blankChatState()
 	a.chatTabs = append(a.chatTabs, tab)
-	a.chatActivate(len(a.chatTabs) - 1)
+	a.chatSelect(len(a.chatTabs) - 1)
 	a.openChatTab(tab)
 }
 
@@ -387,7 +279,7 @@ func (a *app) renameChat() {
 			session = prompt.tab.state.session
 		}
 		prompt.tab.title, prompt.tab.titled, prompt.tab.renamed = title, true, true
-	} else if tab := a.chatForSession(session); tab != nil {
+	} else if tab := a.chatForSession(prompt.agent, session); tab != nil {
 		tab.title, tab.titled, tab.renamed = title, true, true
 	}
 	if session != "" {
@@ -414,8 +306,8 @@ func (a *app) chatClose(i int) {
 		return
 	}
 	tab := a.chatTabs[i]
-	a.chatSave()
-	if session := tab.state.session; session != "" {
+	session := tab.state.session
+	if session != "" {
 		meta := a.chatMetaOf(session, tab.agent)
 		if meta.CreatedByVael && tab.updated != "" && meta.UpdatedAt != tab.updated {
 			meta.UpdatedAt = tab.updated
@@ -433,34 +325,25 @@ func (a *app) chatClose(i int) {
 		}
 	}
 	if len(a.chatTabs) == 0 {
-		a.chatSel = 0
-		a.rightPanel = false
-		a.agentPanelActive = false
-		a.cleanupChatWorktree(tab)
-		return
+		a.chat = &chatTab{state: blankChatState()}
+		a.rightPanel, a.agentPanelActive = false, false
+	} else if a.chat == tab {
+		a.chatSelect(min(i, len(a.chatTabs)-1))
 	}
-	if a.chatSel >= len(a.chatTabs) {
-		a.chatSel = len(a.chatTabs) - 1
-	}
-	if i <= a.chatSel {
-		a.chatActivate(a.chatSel)
-	} else {
-		a.chatSave()
-	}
-	a.cleanupChatWorktree(tab)
+	a.cleanupChatWorktree(tab, session)
 }
 
 // cleanupChatWorktree removes the worktree an agent session made when the
 // session is closed and the worktree holds nothing, and keeps it, with its
 // branch, when there are changes or commits to lose.
-func (a *app) cleanupChatWorktree(tab *chatTab) {
+func (a *app) cleanupChatWorktree(tab *chatTab, session string) {
 	if tab == nil || tab.worktreePath == "" || tab.worktreeBase == "" {
 		return
 	}
 	if filepath.Clean(tab.worktreePath) == filepath.Clean(a.root) {
 		return
 	}
-	if tab.state.session != "" && tab.state.session == a.agentSession && a.agentConn != nil {
+	if tab.rt.conn != nil {
 		a.message, a.messageKind = "Agent 仍在运行，Worktree 保留："+shortPath(tab.worktreePath)+"。", "info"
 		return
 	}
@@ -472,7 +355,7 @@ func (a *app) cleanupChatWorktree(tab *chatTab) {
 	if root == "" {
 		root = a.root
 	}
-	session, agent := tab.state.session, tab.agent
+	agent := tab.agent
 	generation := a.generation
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -491,7 +374,7 @@ func (a *app) cleanupChatWorktree(tab *chatTab) {
 		}
 		removed := false
 		if clean {
-			if _, err := backend.Git(ctx, root, "worktree", "remove", path); err == nil {
+			if err := removeAgentWorktree(ctx, backend, root, path); err == nil {
 				removed = true
 				if strings.HasPrefix(branch, "vael/") {
 					_, _ = backend.Git(ctx, root, "branch", "-D", "--", branch)
@@ -510,7 +393,7 @@ func (a *app) cleanupChatWorktree(tab *chatTab) {
 				}
 				a.message, a.messageKind = "Agent Worktree 已清理。", "success"
 				if a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.loadWorktrees()
+					a.refreshWorktrees()
 				}
 				return
 			}
@@ -519,65 +402,32 @@ func (a *app) cleanupChatWorktree(tab *chatTab) {
 	}()
 }
 
-// chatWithSession runs an answer for a session in the tab it belongs to,
-// so an in-flight answer never lands in the conversation the user is
-// looking at now.
-func (a *app) chatWithSession(session string, fn func()) {
-	if session == "" {
-		fn()
-		return
-	}
-	if tab := a.chatForSession(session); tab != nil {
-		a.chatWithTab(tab, fn)
-		return
-	}
-	fn()
-}
-
-// chatWithTab runs an answer on the tab it started in.
+// chatWithTab scopes existing UI-thread handlers to their owner. It does
+// not select an editor tab or copy state. Closed tabs drop late callbacks.
 func (a *app) chatWithTab(tab *chatTab, fn func()) {
-	if tab == nil {
-		fn()
+	if a.chatIndexOf(tab) < 0 {
 		return
 	}
-	a.ensureChats()
-	from := a.chatSel
-	target := -1
-	for i, t := range a.chatTabs {
-		if t == tab {
-			target = i
-			break
-		}
-	}
-	if target < 0 {
-		fn()
-		return
-	}
-	if target == from {
-		// The tab is the one that is showing: what the answer changed is
-		// kept, so that the session it belongs to is written down.
-		fn()
-		a.chatSave()
-		return
-	}
-	a.chatSave()
-	a.chatActivate(target)
+	previous := a.chat
+	a.chat = tab
+	defer func() { a.chat = previous }()
 	fn()
-	a.chatSave()
-	a.chatActivate(from)
 }
 
-// chatForSession finds the tab an answer belongs to, when a caller needs
-// more than a callback around it.
-func (a *app) chatForSession(session string) *chatTab {
-	a.ensureChats()
+// History references are scoped to an Agent. Live updates instead follow
+// the originating connection, since even two instances may return the same ID.
+func (a *app) chatForSession(agent, session string) *chatTab {
+	if session == "" {
+		return nil
+	}
+	if agent == "" {
+		agent = a.chosenAgentName()
+	}
 	for _, tab := range a.chatTabs {
-		if tab.state.session == session {
-			return tab
+		if tab.agent != agent {
+			continue
 		}
-		// A session being loaded keeps the tab it will belong to, while
-		// the new session of its agent still holds the tab.
-		if tab.rt.pendingHistory != nil && tab.rt.pendingHistory.SessionID == session {
+		if tab.state.session == session {
 			return tab
 		}
 	}

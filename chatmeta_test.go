@@ -16,15 +16,15 @@ func TestConversationsAreRenamedAndPinned(t *testing.T) {
 	a.chatsPath = filepath.Join(t.TempDir(), "chats.json")
 	a.setChatMeta("session-old-123456789", workspace.Chat{CreatedByVael: true, Agent: "Helper"}, "Helper")
 	a.loadAgentSessions()
-	pumpUntil(t, queue, func() bool { return len(a.agentSessions) > 0 })
+	pumpUntil(t, queue, func() bool { return a.chat.rt.sessionsLoaded })
 	var target acpSessionInfo
-	for _, session := range a.agentSessions {
+	for _, session := range a.vaelSessions {
 		if session.Title == "实现会话列表" {
 			target = session
 		}
 	}
 	if target.SessionID == "" {
-		t.Fatalf("the sessions: %+v", a.agentSessions)
+		t.Fatalf("the sessions: %+v", a.vaelSessions)
 	}
 
 	a.chatRename = &chatRenamePrompt{session: target.SessionID, value: "我的会话"}

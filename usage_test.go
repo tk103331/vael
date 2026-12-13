@@ -12,9 +12,9 @@ import (
 func TestTheSessionReportsItsContext(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	pumpUntil(t, queue, func() bool { return a.agentSize == 200000 })
-	if a.agentUsed != 53000 || a.agentCost != 0.045 || a.agentCostCurrency != "USD" {
-		t.Fatalf("the usage: used %d of %d, cost %v %q", a.agentUsed, a.agentSize, a.agentCost, a.agentCostCurrency)
+	pumpUntil(t, queue, func() bool { return a.chat.state.size == 200000 })
+	if a.chat.state.used != 53000 || a.chat.state.cost != 0.045 || a.chat.state.costCurrency != "USD" {
+		t.Fatalf("the usage: used %d of %d, cost %v %q", a.chat.state.used, a.chat.state.size, a.chat.state.cost, a.chat.state.costCurrency)
 	}
 	if percent := a.agentUsagePercent(); percent != 27 {
 		t.Fatalf("the percentage: %d", percent)
@@ -65,9 +65,9 @@ func TestTheSessionNamesItsTab(t *testing.T) {
 	}
 
 	// A message does not replace a name either.
-	a.agentInput = "嗨"
+	a.chat.state.input = "嗨"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy })
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy })
 	if title := a.chatActive().title; title != "我的对话" {
 		t.Fatalf("the message replaced the name: %q", title)
 	}

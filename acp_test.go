@@ -172,6 +172,12 @@ func TestACPAgentHelper(t *testing.T) {
 				},
 			})
 		case "session/list":
+			if os.Getenv("VAEL_ACP_PAGES") != "" {
+				var params struct{ Cursor, CWD string }
+				json.Unmarshal(message.Params, &params)
+				write(map[string]any{"jsonrpc": "2.0", "id": *message.ID, "result": acpSessionList{Sessions: []acpSessionInfo{{SessionID: "page-" + params.Cursor, CWD: params.CWD}}, Next: "next"}})
+				continue
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": *message.ID,
 				"result": map[string]any{"sessions": []any{
@@ -559,4 +565,22 @@ func promptWants(params json.RawMessage, words string) bool {
 		}
 	}
 	return false
+}
+
+func TestACPListSessionsStopsOnRepeatedCursor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := startACP(ctx, "VAEL_ACP_AGENT=1 VAEL_ACP_PAGES=1 "+os.Args[0]+" -test.run=TestACPAgentHelper", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	sessions, err := conn.listSessions("/project", "Helper")
+	if err != nil || len(sessions) != 2 || sessions[0].SessionID != "page-" || sessions[1].SessionID != "page-next" || sessions[1].Agent != "Helper" || sessions[1].CWD != "/project" {
+		t.Fatalf("pages: %+v, %v", sessions, err)
+	}
+	conn.close()
+	if _, err := conn.listSessions("/project", "Helper"); err == nil {
+		t.Fatal("disconnected agent returned a successful list")
+	}
 }

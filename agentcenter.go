@@ -94,22 +94,15 @@ func (a *app) chatGroups() []chatGroup {
 	open := map[string]bool{}
 	for i, tab := range a.chatTabs {
 		if tab.state.session != "" {
-			open[tab.state.session] = true
+			open[chatMetaKey(tab.agent, tab.state.session)] = true
 		}
-		if tab.rt.pendingHistory != nil {
-			open[tab.rt.pendingHistory.SessionID] = true
-		}
-		state := tab.state
-		if i == a.chatSel {
-			state = a.chatState()
-		}
-		if !chatMatchesQuery(tab, state, query) {
+		if !chatMatchesQuery(tab, query) {
 			continue
 		}
 		item := chatListItem{index: i, tab: tab}
 		// Only a conversation the agent is working in is running; one
 		// that waits, starts, or sits ready has ended its turn.
-		if state.busy {
+		if tab.state.busy {
 			active = append(active, item)
 		} else {
 			period := chatEndedPeriod(chatUpdated(tab), now)
@@ -119,7 +112,7 @@ func (a *app) chatGroups() []chatGroup {
 	// The sessions the agent kept of this project belong in the list too,
 	// under the days they were last written.
 	for _, session := range a.vaelSessions {
-		if open[session.SessionID] {
+		if open[chatMetaKey(session.Agent, session.SessionID)] {
 			continue
 		}
 		if !chatSessionMatchesQuery(a, session, query) {
@@ -187,7 +180,7 @@ func sessionUpdated(session acpSessionInfo) time.Time {
 
 // chatMatchesQuery tells whether a conversation's title, agent, or words
 // hold the query of the list.
-func chatMatchesQuery(tab *chatTab, state chatState, query string) bool {
+func chatMatchesQuery(tab *chatTab, query string) bool {
 	if query == "" {
 		return true
 	}
@@ -195,7 +188,7 @@ func chatMatchesQuery(tab *chatTab, state chatState, query string) bool {
 		strings.Contains(strings.ToLower(tab.agent), query) {
 		return true
 	}
-	for _, line := range state.lines {
+	for _, line := range tab.state.lines {
 		if strings.Contains(strings.ToLower(line.Text), query) {
 			return true
 		}
@@ -241,18 +234,18 @@ func chatEndedPeriod(updated, now time.Time) string {
 
 // chatGroupOf says where a conversation belongs: running, waiting for the
 // user, a draft with no session, ready, a child session, or ended.
-func chatGroupOf(tab *chatTab, state chatState) string {
+func chatGroupOf(tab *chatTab) string {
 	switch {
 	case tab.subagent:
 		return "子 Agent"
-	case state.busy:
+	case tab.state.busy:
 		return "进行中"
-	case len(state.pending) > 0:
+	case len(tab.state.pending) > 0:
 		return "等待输入"
-	case state.session == "":
+	case tab.state.session == "":
 		return "草稿"
-	case state.status == "已停止", state.status == "连接已断开",
-		strings.Contains(state.status, "失败"), strings.Contains(state.status, "断开"):
+	case tab.state.status == "已停止", tab.state.status == "连接已断开",
+		strings.Contains(tab.state.status, "失败"), strings.Contains(tab.state.status, "断开"):
 		return "已结束"
 	default:
 		return "已就绪"
@@ -353,7 +346,7 @@ func (a *app) chatHistoryRow(c *ui.Context, p palette, item chatListItem) {
 		if m.Item("重命名…").Chosen() {
 			a.chatRename = &chatRenamePrompt{session: session.SessionID, agent: session.Agent, value: title}
 		}
-		if a.agentCanFork && session.SessionID != "" {
+		if a.chat.rt.canFork && (session.Agent == "" || session.Agent == a.chat.rt.activeName) && session.SessionID != "" {
 			if m.Item("分叉对话…").Chosen() {
 				a.forkAgentSession(session.SessionID)
 			}
@@ -410,7 +403,7 @@ func (a *app) chatListRow(c *ui.Context, p palette, item chatListItem) {
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, detail).FontSize(9.5).TextColor(p.muted).Grow(1).
 					MinWidth(0).SingleLine().Ellipsis("…")
-				switch chatGroupOf(tab, a.chatStateIfActive(item.index)) {
+				switch chatGroupOf(tab) {
 				case "进行中":
 					ui.Text(c, "进行中").FontSize(9).TextColor(p.accent)
 				case "等待输入":
@@ -426,7 +419,7 @@ func (a *app) chatListRow(c *ui.Context, p palette, item chatListItem) {
 		if m.Item("重命名对话…").Chosen() {
 			a.chatRename = &chatRenamePrompt{tab: tab, session: tab.state.session, value: tab.title}
 		}
-		if a.agentCanFork && tab.state.session != "" {
+		if a.chat.rt.canFork && tab.agent == a.chat.rt.activeName && tab.state.session != "" {
 			if m.Item("分叉对话…").Chosen() {
 				a.forkAgentSession(tab.state.session)
 			}
@@ -453,16 +446,6 @@ func (a *app) chatListRow(c *ui.Context, p palette, item chatListItem) {
 	}
 }
 
-func (a *app) chatStateIfActive(index int) chatState {
-	if index == a.chatSel {
-		return a.chatState()
-	}
-	if index >= 0 && index < len(a.chatTabs) {
-		return a.chatTabs[index].state
-	}
-	return chatState{}
-}
-
 // openChatCenter shows a conversation in the middle of the window, in a
 // tab of the editor beside the files.
 func (a *app) openChatCenter(index int) {
@@ -470,10 +453,7 @@ func (a *app) openChatCenter(index int) {
 	if index < 0 || index >= len(a.chatTabs) {
 		return
 	}
-	if index != a.chatSel {
-		a.chatSave()
-		a.chatActivate(index)
-	}
+	a.chatSelect(index)
 	a.rightPanel, a.rightSection = true, "agent"
 	tab := a.chatActive()
 	if tab == nil {
@@ -504,16 +484,16 @@ func (a *app) agentCenterView(c *ui.Context, p palette) {
 				ui.Icon(c, branchIcon).Size(11, 11).TextColor(p.accent)
 				ui.Text(c, "Worktree").FontSize(9.5).TextColor(p.muted)
 			}
-			if a.agentStatus != "" {
+			if a.chat.state.status != "" {
 				statusColor := p.muted
 				switch {
-				case a.agentStatus == "已连接":
+				case a.chat.state.status == "已连接":
 					statusColor = p.success
-				case strings.Contains(a.agentStatus, "失败"), strings.Contains(a.agentStatus, "断开"):
+				case strings.Contains(a.chat.state.status, "失败"), strings.Contains(a.chat.state.status, "断开"):
 					statusColor = p.danger
 				}
 				ui.Box(c).Size(6, 6).Radius(3).Background(statusColor).Shrink(0)
-				ui.Text(c, a.agentStatus).FontSize(9.5).TextColor(statusColor).SingleLine().Ellipsis("…")
+				ui.Text(c, a.chat.state.status).FontSize(9.5).TextColor(statusColor).SingleLine().Ellipsis("…")
 			}
 		})
 		if tab.draft && !a.agentHasUserMessage() {
@@ -542,13 +522,13 @@ func (a *app) agentCenterStart(c *ui.Context, p palette) {
 					if name == "" {
 						name = "选择一个 Agent"
 					}
-					detail := name + " · " + a.agentStatus
-					if a.agentStatus == "" {
+					detail := name + " · " + a.chat.state.status
+					if a.chat.state.status == "" {
 						detail = name
 					}
 					ui.Text(c, detail).FontSize(10.5).TextColor(p.muted)
 				})
-				if a.agentConn == nil && !a.agentStarting && !a.chatActive().subagent {
+				if a.chat.rt.conn == nil && !a.chat.rt.starting && !a.chatActive().subagent {
 					if quiet(c, "启动 Agent", false, p) {
 						a.startAgent()
 					}
@@ -567,9 +547,9 @@ func (a *app) agentCenterStart(c *ui.Context, p palette) {
 // lastAgentError is the last thing that went wrong in the conversation,
 // shown as a line of its own in a new one rather than a stream of logs.
 func (a *app) lastAgentError() string {
-	for i := len(a.agentLines) - 1; i >= 0; i-- {
-		if a.agentLines[i].Kind == "error" {
-			return a.agentLines[i].Text
+	for i := len(a.chat.state.lines) - 1; i >= 0; i-- {
+		if a.chat.state.lines[i].Kind == "error" {
+			return a.chat.state.lines[i].Text
 		}
 	}
 	return ""
@@ -579,14 +559,14 @@ func (a *app) lastAgentError() string {
 // what the right panel used to hold, now in the middle of the window.
 func (a *app) agentConversationBody(c *ui.Context, p palette) {
 	ui.Box(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Scroll(c).FillWidth().FillHeight().TrackScroll(&a.agentScroll).Children(func() {
+		ui.Scroll(c).FillWidth().FillHeight().TrackScroll(&a.chat.state.scroll).Children(func() {
 			// The stream keeps a column of its own in the middle, so that
 			// prose does not run the whole width of a wide window.
 			ui.Row(c).FillWidth().Justify(ui.Center).Padding(0, 24).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(880).Padding(16, 0).Gap(12).Children(func() {
 					wasAgent := false
-					for i := range a.agentLines {
-						line := &a.agentLines[i]
+					for i := range a.chat.state.lines {
+						line := &a.chat.state.lines[i]
 						isAgent := line.Kind == "thought" || line.Kind == "tool" || line.Kind == "agent"
 						if isAgent && !wasAgent {
 							a.agentSender(c, p)
@@ -594,7 +574,7 @@ func (a *app) agentConversationBody(c *ui.Context, p palette) {
 						a.agentLineView(c, p, line, i)
 						wasAgent = isAgent
 					}
-					if a.agentBusy {
+					if a.chat.state.busy {
 						a.agentBusyView(c, p)
 					}
 				})
@@ -620,7 +600,7 @@ func (a *app) agentConversationBody(c *ui.Context, p palette) {
 // conversation; before that, a new conversation shows only the composer,
 // whatever the agent has said while starting.
 func (a *app) agentHasUserMessage() bool {
-	for _, line := range a.agentLines {
+	for _, line := range a.chat.state.lines {
 		if line.Kind == "you" {
 			return true
 		}
@@ -644,23 +624,13 @@ func agentExecutionUpdate(kind string) bool {
 
 // touchChatSession moves a conversation to the top of its group when
 // something happens in it.
-func (a *app) touchChatSession(session string) {
-	if session == "" {
+func (a *app) touchChatSession(tab *chatTab, session string) {
+	if session == "" || tab.state.session != session || tab.state.loading {
 		return
 	}
-	now := time.Now().Format(time.RFC3339)
-	for _, tab := range a.chatTabs {
-		if tab.state.session == session {
-			// Loading replays the old conversation: it is not new work.
-			if tab.state.loading || (a.chatActive() == tab && a.agentLoading) {
-				return
-			}
-			tab.updated = now
-			if meta := a.chatMetaOf(session, tab.agent); meta.CreatedByVael {
-				meta.UpdatedAt = now
-				a.chats[chatMetaKey(tab.agent, session)] = meta
-			}
-			return
-		}
+	tab.updated = time.Now().Format(time.RFC3339)
+	if meta := a.chatMetaOf(session, tab.agent); meta.CreatedByVael {
+		meta.UpdatedAt = tab.updated
+		a.chats[chatMetaKey(tab.agent, session)] = meta
 	}
 }

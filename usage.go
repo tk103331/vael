@@ -17,10 +17,10 @@ import (
 // agentUsagePercent is how much of the context window the session filled,
 // as the ring shows it.
 func (a *app) agentUsagePercent() int {
-	if a.agentSize <= 0 {
+	if a.chat.state.size <= 0 {
 		return 0
 	}
-	percent := int(math.Round(float64(a.agentUsed) / float64(a.agentSize) * 100))
+	percent := int(math.Round(float64(a.chat.state.used) / float64(a.chat.state.size) * 100))
 	if percent < 0 {
 		return 0
 	}
@@ -28,9 +28,9 @@ func (a *app) agentUsagePercent() int {
 }
 
 func (a *app) resetAgentUsage() {
-	a.agentUsed, a.agentSize = 0, 0
-	a.agentCost, a.agentCostCurrency = 0, ""
-	a.agentUsageWarned = false
+	a.chat.state.used, a.chat.state.size = 0, 0
+	a.chat.state.cost, a.chat.state.costCurrency = 0, ""
+	a.chat.state.usageWarned = false
 }
 
 // usageColor is the color of the ring: quiet while the window has room,
@@ -99,14 +99,14 @@ func usageRing(percent int) *ui.SVG {
 // agentUsageView is the compact context and token count beside the
 // composer's footer hint.
 func (a *app) agentUsageView(c *ui.Context, p palette) {
-	if a.agentSize <= 0 {
+	if a.chat.state.size <= 0 {
 		return
 	}
 	percent := a.agentUsagePercent()
 	color := usageColor(percent, p)
-	detail := fmt.Sprintf("上下文 %s / %s tokens（%d%%）", tokenCount(a.agentUsed), tokenCount(a.agentSize), percent)
-	if a.agentCost > 0 {
-		detail += "\n本次会话费用 " + usageCost(a.agentCost, a.agentCostCurrency)
+	detail := fmt.Sprintf("上下文 %s / %s tokens（%d%%）", tokenCount(a.chat.state.used), tokenCount(a.chat.state.size), percent)
+	if a.chat.state.cost > 0 {
+		detail += "\n本次会话费用 " + usageCost(a.chat.state.cost, a.chat.state.costCurrency)
 	}
 	b := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(10).Gap(4).
 		AlignItems(ui.Center).Label(detail)
@@ -118,7 +118,7 @@ func (a *app) agentUsageView(c *ui.Context, p palette) {
 			ui.Icon(c, ring).Size(13, 13).TextColor(color)
 		}
 		ui.Textf(c, "%d%%", percent).FontSize(9.5).TextColor(color).FontFeatures("tnum")
-		ui.Textf(c, "%s/%s", tokenCount(a.agentUsed), tokenCount(a.agentSize)).
+		ui.Textf(c, "%s/%s", tokenCount(a.chat.state.used), tokenCount(a.chat.state.size)).
 			FontSize(9).TextColor(p.muted).FontFeatures("tnum")
 	})
 	b.Tooltip(detail)

@@ -15,32 +15,32 @@ import (
 // setAgentConfig asks the agent to change an option of the session. The
 // answer holds the complete list, as one option may depend on another.
 func (a *app) setAgentConfig(option acpConfigOption, value any) {
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" {
 		return
 	}
 	params := map[string]any{
-		"sessionId": a.agentSession,
+		"sessionId": a.chat.state.session,
 		"configId":  option.ID,
 		"value":     value,
 	}
-	a.agentOptionOpen = ""
+	a.chat.state.optionOpen = ""
 	tab := a.chatActive()
-	conn, run := a.agentConn, a.agentRun
+	conn, run := a.chat.rt.conn, a.chat.rt.run
 	go func() {
 		var answer setConfigResult
 		err := conn.call(context.Background(), "session/set_config_option", params, &answer)
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != a.chat.rt.run {
 					return
 				}
 				if err != nil {
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "设置失败：" + err.Error()})
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: "设置失败：" + err.Error()})
 					a.followAgent()
 					return
 				}
 				if answer.ConfigOptions != nil {
-					a.agentConfig = answer.ConfigOptions
+					a.chat.state.config = answer.ConfigOptions
 				}
 			})
 		})
@@ -50,12 +50,12 @@ func (a *app) setAgentConfig(option acpConfigOption, value any) {
 // setAgentMode asks an agent of the older protocol, which names its modes
 // rather than offering them as options, to work another way.
 func (a *app) setAgentMode(modeID string) {
-	if a.agentConn == nil || a.agentSession == "" || modeID == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" || modeID == "" {
 		return
 	}
-	a.agentOptionOpen = ""
+	a.chat.state.optionOpen = ""
 	tab := a.chatActive()
-	conn, run, session := a.agentConn, a.agentRun, a.agentSession
+	conn, run, session := a.chat.rt.conn, a.chat.rt.run, a.chat.state.session
 	go func() {
 		err := conn.call(context.Background(), "session/set_mode", map[string]any{
 			"sessionId": session,
@@ -63,15 +63,15 @@ func (a *app) setAgentMode(modeID string) {
 		}, nil)
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != a.chat.rt.run {
 					return
 				}
 				if err != nil {
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: "切换模式失败：" + err.Error()})
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: "切换模式失败：" + err.Error()})
 					a.followAgent()
 					return
 				}
-				a.agentModeID = modeID
+				a.chat.state.modeID = modeID
 			})
 		})
 	}()
@@ -82,7 +82,7 @@ func (a *app) setAgentMode(modeID string) {
 func (a *app) agentConfigBar(c *ui.Context, p palette) {
 	ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 		shown := false
-		for _, option := range agentConfigOrder(a.agentConfig) {
+		for _, option := range agentConfigOrder(a.chat.state.config) {
 			option := option
 			if !agentConfigShown(option) {
 				continue
@@ -93,7 +93,7 @@ func (a *app) agentConfigBar(c *ui.Context, p palette) {
 		// The protocol's modes are what an agent offers before session
 		// config options: an agent that offers those has no chip of its
 		// own for them, and showing both doubles what they name.
-		if !shown && len(a.agentConfig) == 0 && len(a.agentModes) > 0 && a.agentModeID != "" {
+		if !shown && len(a.chat.state.config) == 0 && len(a.chat.state.modes) > 0 && a.chat.state.modeID != "" {
 			a.agentModeChip(c, p)
 		}
 	})
@@ -151,7 +151,7 @@ func agentConfigLabel(option acpConfigOption) string {
 // values when it is clicked.
 func (a *app) agentConfigChip(c *ui.Context, p palette, option acpConfigOption) {
 	label := agentConfigLabel(option)
-	open := a.agentOptionOpen == option.ID
+	open := a.chat.state.optionOpen == option.ID
 	b := ui.ButtonBase(c).Height(22).Padding(0, 7).Radius(9).Gap(4).
 		AlignItems(ui.Center).Label(label)
 	if open {
@@ -172,9 +172,9 @@ func (a *app) agentConfigChip(c *ui.Context, p palette, option acpConfigOption) 
 			return
 		}
 		if open {
-			a.agentOptionOpen = ""
+			a.chat.state.optionOpen = ""
 		} else {
-			a.agentOptionOpen = option.ID
+			a.chat.state.optionOpen = option.ID
 			a.agentConfigQuery = ""
 		}
 	}
@@ -186,7 +186,7 @@ func (a *app) agentConfigChip(c *ui.Context, p palette, option acpConfigOption) 
 	// The window was open, and the user closed it by clicking away: the
 	// click that opens it does not count as one.
 	if wasOpen && !open {
-		a.agentOptionOpen = ""
+		a.chat.state.optionOpen = ""
 	}
 }
 
@@ -291,7 +291,7 @@ func filterConfigModes(modes []acpMode, query string) []acpMode {
 // offering them as options.
 func (a *app) agentModeChip(c *ui.Context, p palette) {
 	label := "模式：" + a.agentModeName()
-	open := a.agentOptionOpen == "mode"
+	open := a.chat.state.optionOpen == "mode"
 	b := ui.ButtonBase(c).Height(22).Padding(0, 7).Radius(9).Gap(4).
 		AlignItems(ui.Center).Label(label)
 	if open {
@@ -305,9 +305,9 @@ func (a *app) agentModeChip(c *ui.Context, p palette) {
 	})
 	if b.Clicked() {
 		if open {
-			a.agentOptionOpen = ""
+			a.chat.state.optionOpen = ""
 		} else {
-			a.agentOptionOpen = "mode"
+			a.chat.state.optionOpen = "mode"
 			a.agentConfigQuery = ""
 		}
 	}
@@ -315,8 +315,8 @@ func (a *app) agentModeChip(c *ui.Context, p palette) {
 	a.agentConfigPopover(c, p, b, &open, func() {
 		ui.Column(c).Width(280).Padding(6).Gap(2).Children(func() {
 			ui.Text(c, "工作模式").FontSize(10.5).FontWeight(650).TextColor(p.muted).Padding(4, 4)
-			modes := a.agentModes
-			if len(a.agentModes) > 10 {
+			modes := a.chat.state.modes
+			if len(a.chat.state.modes) > 10 {
 				ui.TextInput(c, &a.agentConfigQuery).FillWidth().Height(26).Padding(2, 6).
 					Placeholder("过滤模式…").Label("过滤模式")
 				modes = filterConfigModes(modes, a.agentConfigQuery)
@@ -327,7 +327,7 @@ func (a *app) agentModeChip(c *ui.Context, p palette) {
 			}
 			for _, mode := range modes {
 				mode := mode
-				chosen := mode.ID == a.agentModeID
+				chosen := mode.ID == a.chat.state.modeID
 				row := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Gap(6).
 					Radius(5).AlignItems(ui.Center).Label("模式 " + mode.Name)
 				if row.Hovered() {
@@ -352,24 +352,24 @@ func (a *app) agentModeChip(c *ui.Context, p palette) {
 		})
 	})
 	if wasOpen && !open {
-		a.agentOptionOpen = ""
+		a.chat.state.optionOpen = ""
 	}
 }
 
 // agentModeName is the name of the mode the agent works in.
 func (a *app) agentModeName() string {
-	for _, mode := range a.agentModes {
-		if mode.ID == a.agentModeID {
+	for _, mode := range a.chat.state.modes {
+		if mode.ID == a.chat.state.modeID {
 			if mode.Name != "" {
 				return mode.Name
 			}
 			return mode.ID
 		}
 	}
-	if a.agentModeID == "" {
+	if a.chat.state.modeID == "" {
 		return "—"
 	}
-	return a.agentModeID
+	return a.chat.state.modeID
 }
 
 // agentConfigTooltip says of an option what its row cannot.

@@ -49,8 +49,7 @@ func TestOpeningAConversationDoesNotChangeItsTime(t *testing.T) {
 		{id: "1", title: "会话一", updated: old, titled: true, state: chatState{}},
 		{id: "2", title: "会话二", updated: old, titled: true, state: chatState{}},
 	}
-	a.chatSel = 0
-	a.chatActivate(0)
+	a.chatSelect(0)
 	a.chatSelect(1)
 	a.chatSelect(0)
 	for _, tab := range a.chatTabs {
@@ -72,7 +71,6 @@ func TestTheAgentSessionsAreGroupedByStatusAndTime(t *testing.T) {
 	at := func(daysAgo, hour int) string {
 		return startOfDay.AddDate(0, 0, -daysAgo).Add(time.Duration(hour) * time.Hour).Format(time.RFC3339)
 	}
-	a.chatSel = -1
 	a.chatTabs = []*chatTab{
 		{id: "1", title: "忙碌", updated: at(0, 10),
 			state: chatState{session: "s1", status: "已连接", busy: true}},
@@ -164,24 +162,24 @@ func TestOpeningASessionTakesTheMiddle(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel, a.rightSection = true, "agent"
 	a.ensureChats()
-	a.agentLines = []agentLine{{Kind: "you", Text: "第一条"}}
-	a.chatSave()
+	a.chat.state.lines = []agentLine{{Kind: "you", Text: "第一条"}}
+	a.chatSyncTitle()
 	a.chatNew()
-	a.agentLines = []agentLine{{Kind: "you", Text: "第二条"}}
-	a.chatSave()
+	a.chat.state.lines = []agentLine{{Kind: "you", Text: "第二条"}}
+	a.chatSyncTitle()
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if err := tt.Click("第一条"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.chatTabShown(a.chatActive()) || len(a.agentLines) != 1 || a.agentLines[0].Text != "第一条" {
-		t.Fatalf("the session did not open in the middle: %+v", a.agentLines)
+	if !a.chatTabShown(a.chatActive()) || len(a.chat.state.lines) != 1 || a.chat.state.lines[0].Text != "第一条" {
+		t.Fatalf("the session did not open in the middle: %+v", a.chat.state.lines)
 	}
 	if err := tt.Click("第二条"); err != nil {
 		t.Fatal(err)
 	}
-	if a.agentLines[0].Text != "第二条" {
-		t.Fatalf("the other session did not come back: %+v", a.agentLines)
+	if a.chat.state.lines[0].Text != "第二条" {
+		t.Fatalf("the other session did not come back: %+v", a.chat.state.lines)
 	}
 	if _, ok := tt.Find("第一条"); !ok {
 		t.Fatalf("the list lost the other session: %v", tt.Texts())
@@ -210,8 +208,7 @@ func TestTheAgentListShowsEndedSessionsByDay(t *testing.T) {
 		{id: "4", title: "更早结束", updated: at(10),
 			state: chatState{session: "s4", status: "已停止"}},
 	}
-	a.chatSel = 0
-	a.chatActivate(0)
+	a.chatSelect(0)
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	for _, text := range []string{"进行中", "已结束", "今天", "近 7 天", "7 天前"} {
@@ -246,13 +243,11 @@ func TestTheAgentListSearchesTitlesAndHistory(t *testing.T) {
 			state: chatState{lines: []agentLine{{Kind: "agent", Text: "看看会话的问题"}}}},
 		{id: "2", title: "升级依赖", updated: now, state: chatState{}},
 	}
-	a.chatSel = 0
-	a.chatActivate(0)
-	a.agentSessions = []acpSessionInfo{
+	a.chatSelect(0)
+	a.vaelSessions = []acpSessionInfo{
 		{SessionID: "s-history", Title: "导入的历史", Agent: "Helper", UpdatedAt: now},
 	}
-	a.vaelSessions = a.agentSessions
-	a.agentSessionsLoaded = true
+	a.chat.rt.sessionsLoaded = true
 	a.chatListQuery = "登录"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
@@ -292,8 +287,8 @@ func TestAConversationIsATabBesideTheFiles(t *testing.T) {
 	a.selected = 0
 	a.rightPanel, a.rightSection = true, "agent"
 	a.ensureChats()
-	a.agentLines = []agentLine{{Kind: "you", Text: "标签对话"}}
-	a.chatSave()
+	a.chat.state.lines = []agentLine{{Kind: "you", Text: "标签对话"}}
+	a.chatSyncTitle()
 	chat := a.chatActive()
 	a.openChatCenter(a.chatIndexOf(chat))
 	if len(a.tabs) != 2 {
@@ -314,5 +309,44 @@ func TestAConversationIsATabBesideTheFiles(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("标签对话"); !ok {
 		t.Fatalf("the conversation is missing from the middle: %v", tt.Texts())
+	}
+}
+
+func TestSameSessionIDStaysWithOriginatingTab(t *testing.T) {
+	a, q := testDispatchApp(t)
+	one := &chatTab{id: "1", agent: "A", state: chatState{session: "same"}}
+	two := &chatTab{id: "2", agent: "B", state: chatState{session: "same"}}
+	a.chatTabs = []*chatTab{one, two}
+	a.chatSelect(0)
+	a.importAgentSession(acpSessionInfo{Agent: "C", SessionID: "same", Title: "third"})
+	if len(chatGroupItems(a.chatGroups())) != 3 {
+		t.Fatal("open session hid another Agent's history")
+	}
+	a.deleteChat("same", "C", nil)
+	if len(a.chatTabs) != 2 {
+		t.Fatal("deleted an unrelated open tab")
+	}
+	a.openHistorySession(acpSessionInfo{Agent: "B", SessionID: "same"})
+	if a.chatActive() != two {
+		t.Fatal("selected another Agent's tab")
+	}
+	a.chatSelect(0)
+	id := 1
+	msg := acpMessage{Method: "session/update", Params: []byte(`{"sessionId":"same","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second"}}}`)}
+	ask := acpMessage{ID: &id, Method: "session/request_permission", Params: []byte(`{"sessionId":"same","toolCall":{"title":"second tool"}}`)}
+	a.incomingAgent(two, two.rt.run, msg)
+	a.incomingAgent(two, two.rt.run, ask)
+	pumpUntil(t, q, func() bool { return len(two.state.pending) > 0 })
+	if a.chatActive() != one || len(a.chat.state.pending) != 0 || len(a.chat.state.lines) != 0 || !agentSays(two.state.lines, "agent", "second") {
+		t.Fatal("message or approval crossed tabs")
+	}
+	a.chatClose(1)
+	a.incomingAgent(two, one.rt.run, msg)
+	a.incomingAgent(two, one.rt.run, ask)
+	done := false
+	a.update(func() { done = true })
+	pumpUntil(t, q, func() bool { return done })
+	if len(a.chat.state.lines) != 0 || len(a.chat.state.pending) != 0 || a.chatActive() != one {
+		t.Fatal("late update applied to surviving tab")
 	}
 }

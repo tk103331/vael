@@ -175,7 +175,6 @@ type app struct {
 	zen                              bool
 	paletteOpen                      bool
 	paletteQuery                     string
-	paletteIndex                     int
 	paletteList                      ui.ListState
 	renameTarget                     string
 	renameValue                      string
@@ -318,19 +317,6 @@ type app struct {
 	agentDefaultKey                  string
 	agentDefaultQuery                string
 	agentProbes                      map[string]*agentProbe
-	agentMenuOpen                    bool
-	agentConn                        *acpConn
-	agentCancel                      context.CancelFunc
-	agentSession                     string
-	agentStatus                      string
-	agentBusy                        bool
-	agentPending                     []acpPending
-	agentAllowed                     map[string]string
-	agentPlan                        []acpPlanEntry
-	agentPlanOpen                    bool
-	agentRun                         int
-	agentLines                       []agentLine
-	agentInput                       string
 	pluginDemoClick                  string
 	themeID                          string
 	iconID                           string
@@ -403,7 +389,6 @@ type app struct {
 	debugExceptionEnabled            map[string]bool
 	debugWatchInput                  string
 	debugEvalInput                   string
-	debugEvalResult                  string
 	debugInlineValues                bool
 	debugConfigIndex                 int
 	debugMenuOpen                    bool
@@ -430,19 +415,6 @@ type app struct {
 	agentEditCommand                 string
 	agentRegistryOpen                bool
 	agentSettingsTab                 string
-	agentConfig                      []acpConfigOption
-	agentCanLoad                     bool
-	agentCanList                     bool
-	agentCanFork                     bool
-	forkPending                      string
-	forkUpdates                      []acpUpdate
-	agentSessions                    []acpSessionInfo
-	agentAvailableSessions           []acpSessionInfo
-	agentActiveName                  string
-	agentSessionsLoaded              bool
-	agentHistoryOpen                 bool
-	agentHistoryLoading              bool
-	agentHistoryErr                  string
 	agentImportOpen                  bool
 	agentImportName                  string
 	agentImportAgentMenu             bool
@@ -454,47 +426,25 @@ type app struct {
 	importCanList                    bool
 	importSessions                   []acpSessionInfo
 	importQuery                      string
-	agentPendingHistory              *acpSessionInfo
-	agentPendingKeep                 bool
-	agentLoading                     bool
-	agentModes                       []acpMode
 	agentIcons                       map[string]*ui.SVG
 	agentImages                      map[string]ui.ImageSource
 	agentIconBusy                    map[string]bool
 	messageKind                      string
-	agentModeID                      string
-	agentOptionOpen                  string
 	agentConfigQuery                 string
-	agentDenied                      map[string]string
-	agentStarting                    bool
-	agentFailed                      bool
 	agentPanelActive                 bool
 	agentNewOpen                     bool
 	agentIsolatedWorktree            bool
+	chat                             *chatTab // Current conversation, or the initial draft before first use.
 	chatTabs                         []*chatTab
-	chatSel, chatSeq                 int
+	chatSeq                          int
 	chatListQuery                    string
 	vaelSessions                     []acpSessionInfo
-	agentCommands                    []acpAvailableCommand
-	agentRefs                        []agentRef
-	agentQueue                       []agentQueued
-	agentUsed, agentSize             int64
-	agentCost                        float64
-	agentCostCurrency                string
-	agentUsageWarned                 bool
 	notifyAgent                      bool
-	agentCommand                     string
-	agentMentionOpen                 bool
-	agentMentionQuery                string
-	agentMentionDir                  bool
-	agentMentionDismissed            string
 	agentMentionKind                 byte
 	agentTokenStart, agentTokenEnd   int
 	agentMentionSelected             int
 	agentCompletionQuery             string
 	agentCompletionList              ui.ListState
-	agentCaret, agentCaretPending    int
-	agentScroll                      ui.ScrollState
 	registry                         []acpRegistryAgent
 	registryErr                      string
 	registryLoading                  bool
@@ -520,7 +470,7 @@ type app struct {
 
 func newApp() *app {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, pendingCaret: map[string]editor.Pos{}, sideWidth: 248, rightShare: 72, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: 62, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, agentCaretPending: -1, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
+	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, pendingCaret: map[string]editor.Pos{}, sideWidth: 248, rightShare: 72, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: 62, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, chat: &chatTab{state: chatState{caretPending: -1}}, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
 }
 func (a *app) active() *fileTab {
 	if a.split && a.focusPane == 1 {
@@ -654,6 +604,13 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	// environment; only a core of another environment is closed.
 	if a.backend != nil && a.backend != backend {
 		_ = a.backend.Close()
+	}
+	// Imported lists are project-specific. Local probes accept cwd per call;
+	// remote probes also have the launch environment and root baked in.
+	a.stopImportAgent()
+	a.agentImportOpen = false
+	if a.connection != nil || connection != nil {
+		a.stopAgentProbes()
 	}
 	a.backend, a.connection = backend, connection
 	a.environmentInfo = core.Info{}

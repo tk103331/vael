@@ -262,7 +262,7 @@ func tabMenu(c *ui.Context, a *app, tab *fileTab, index int, row ui.Element) {
 			if m.Item("重命名对话…").Chosen() {
 				a.chatRename = &chatRenamePrompt{tab: chat, session: chat.state.session, value: chat.title}
 			}
-			if a.agentCanFork && chat.state.session != "" {
+			if a.chat.rt.canFork && chat.agent == a.chat.rt.activeName && chat.state.session != "" {
 				if m.Item("分叉对话…").Chosen() {
 					a.forkAgentSession(chat.state.session)
 				}

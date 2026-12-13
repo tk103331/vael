@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -100,10 +100,10 @@ func newAgentSession(ctx context.Context, conn *acpConn, cwd string, mcpServers 
 // startAgent runs the agent a conversation belongs to, and makes a session
 // of it in the project. Each conversation has its own ACP instance.
 func (a *app) startAgent() {
-	if a.agentConn != nil || a.agentStarting {
+	if a.chat.rt.conn != nil || a.chat.rt.starting {
 		return
 	}
-	a.agentFailed = false
+	a.chat.rt.failed = false
 	a.ensureChats()
 	tab := a.chatActive()
 	name := tab.agent
@@ -112,32 +112,33 @@ func (a *app) startAgent() {
 		tab.agent = name
 	}
 	if name == "" {
-		a.agentStatus = "没有可用的 Agent"
+		a.chat.state.status = "没有可用的 Agent"
 		return
 	}
-	chosen := a.agents.Chosen(name)
+	chosen := a.agentByName(name)
 	if chosen == nil {
-		a.agentStatus = "没有可用的 Agent"
+		a.chat.state.status = "没有可用的 Agent"
 		return
 	}
 	a.agentChosen = name
-	a.agentStarting = true
-	a.chatSave()
-	a.agentRun++
-	run := a.agentRun
+	a.chat.rt.starting = true
+	a.chat.rt.run++
+	run := a.chat.rt.run
 	ctx, cancel := context.WithCancel(context.Background())
-	a.agentCancel = cancel
-	a.agentConn = nil
-	a.agentSession = ""
+	a.chat.rt.cancel = cancel
+	a.chat.rt.conn = nil
+	restore := tab.state.session != ""
 	a.resetAgentUsage()
-	a.agentStatus = "启动中…"
-	a.agentLines = append(a.agentLines,
-		agentLine{Kind: "note", Text: "启动 " + chosen.Name + "…"})
+	a.chat.state.status = "启动中…"
+	if !restore {
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "启动 " + chosen.Name + "…"})
+	}
 	command, projectRoot := chosen.Command, a.root
+	env, defaults := maps.Clone(chosen.Env), maps.Clone(chosen.Defaults)
 	worktreeBackend := a.backend
 	worktreePath, worktreeBranch, worktreeBase := tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
 	if tab.isolated && tab.worktreePath == "" {
-		a.agentStatus = "正在创建隔离 worktree…"
+		a.chat.state.status = "正在创建隔离 worktree…"
 	}
 	connection := a.connection
 	go func() {
@@ -149,12 +150,12 @@ func (a *app) startAgent() {
 				if worktreeErr != nil {
 					a.update(func() {
 						a.chatWithTab(tab, func() {
-							if run != a.agentRun {
+							if run != a.chat.rt.run {
 								return
 							}
-							a.agentStarting, a.agentStatus, a.agentCancel = false, "worktree 创建失败", nil
-							a.agentFailed = true
-							a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: worktreeErr.Error()})
+							a.chat.rt.starting, a.chat.state.status, a.chat.rt.cancel = false, "worktree 创建失败", nil
+							a.chat.rt.failed = true
+							a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: worktreeErr.Error()})
 						})
 					})
 					cancel()
@@ -163,10 +164,12 @@ func (a *app) startAgent() {
 			}
 			cwd = worktreePath
 			a.update(func() {
+				if tab.rt.run != run || a.chatIndexOf(tab) < 0 {
+					return
+				}
 				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.worktreesLoading = false
-					a.loadWorktrees()
+					a.refreshWorktrees()
 				}
 			})
 		}
@@ -175,24 +178,24 @@ func (a *app) startAgent() {
 		var err error
 		if connection != nil {
 			var process core.Command
-			process, err = connection.AgentCommand(command, chosen.Env)
+			process, err = connection.AgentCommand(command, env)
 			if err == nil {
 				conn, err = startACPProcess(ctx, exec.CommandContext(ctx, process.Program, process.Args...), handler)
 			}
 		} else {
-			conn, err = startACP(ctx, command, chosen.Env, handler)
+			conn, err = startACP(ctx, command, env, handler)
 		}
 		if err != nil {
 			a.update(func() {
 				a.chatWithTab(tab, func() {
-					if run != a.agentRun {
+					if run != a.chat.rt.run {
 						return
 					}
-					a.agentStarting = false
-					a.agentStatus = "启动失败"
-					a.agentFailed = true
-					a.agentCancel = nil
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: err.Error()})
+					a.chat.rt.starting = false
+					a.chat.state.status = "启动失败"
+					a.chat.rt.failed = true
+					a.chat.rt.cancel = nil
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: err.Error()})
 					cancel()
 				})
 			})
@@ -218,7 +221,10 @@ func (a *app) startAgent() {
 		}, &init)
 		var session acpSession
 		var withoutTools bool
-		if err == nil {
+		if err == nil && restore && !init.AgentCapabilities.LoadSession {
+			err = fmt.Errorf("这个 Agent 不支持加载历史会话。")
+		}
+		if err == nil && !restore {
 			mcpServers := []any{}
 			// The embedded MCP server runs on the same host as the ACP Agent.
 			// A local Vael executable is available here; remote Agents need a
@@ -233,79 +239,72 @@ func (a *app) startAgent() {
 				}
 			}
 			session, withoutTools, err = newAgentSession(ctx, conn, cwd, mcpServers)
-			if err == nil && session.SessionID != "" && len(chosen.Defaults) > 0 {
-				session.ConfigOptions = applyAgentDefaults(ctx, conn, session.SessionID, chosen.Defaults, session.ConfigOptions)
+			if err == nil && session.SessionID != "" && len(defaults) > 0 {
+				session.ConfigOptions = applyAgentDefaults(ctx, conn, session.SessionID, defaults, session.ConfigOptions)
 			}
 		}
 		a.update(func() {
+			if a.chatIndexOf(tab) < 0 {
+				conn.close()
+				cancel()
+				return
+			}
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != a.chat.rt.run {
 					conn.close()
 					return
 				}
 				if err != nil {
-					a.agentStarting = false
-					a.agentStatus = "连接失败"
-					a.agentFailed = true
-					a.agentCancel = nil
+					a.chat.rt.starting = false
+					a.chat.state.status = "连接失败"
+					a.chat.rt.failed = true
+					a.chat.rt.cancel = nil
 					detail := err.Error()
 					if words := conn.Errors(); words != "" {
 						detail += "\n" + words
 					}
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: detail})
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: detail})
 					conn.close()
 					cancel()
 					return
 				}
-				a.agentStarting = false
-				a.agentFailed = false
-				a.agentConn = conn
-				a.agentSession = session.SessionID
-				a.agentActiveName = name
+				a.chat.rt.starting = false
+				a.chat.rt.failed = false
+				a.chat.rt.conn = conn
+				tab.rt.activeName = name
+				tab.rt.canLoad = init.AgentCapabilities.LoadSession
+				tab.rt.canList = init.canListSessions()
+				tab.rt.canFork = init.canForkSessions()
+				a.loadAgentSessions()
+				if restore {
+					a.loadAgentSession(cwd)
+					return
+				}
+				tab.state.session = session.SessionID
 				a.markChatCreated(session.SessionID, name)
 				if tab.worktreePath != "" {
 					meta := a.chatMetaOf(session.SessionID, name)
 					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase
 					a.setChatMeta(session.SessionID, meta, name)
 				}
-				a.agentCanLoad = init.AgentCapabilities.LoadSession
-				a.agentCanList = init.canListSessions()
-				a.agentCanFork = init.canForkSessions()
-				a.agentSessions = nil
-				a.agentAvailableSessions = nil
-				a.agentSessionsLoaded = false
-				// Keep the import view open when it launched an Agent selected
-				// from the import selector.
-				a.agentConfig = session.ConfigOptions
-				a.agentModes = session.Modes.AvailableModes
-				a.agentModeID = session.Modes.CurrentModeID
+				a.chat.state.config = session.ConfigOptions
+				a.chat.state.modes = session.Modes.AvailableModes
+				a.chat.state.modeID = session.Modes.CurrentModeID
 				if session.AvailableCommands != nil {
-					a.agentCommands = session.AvailableCommands
+					a.chat.state.commands = session.AvailableCommands
 				}
-				a.agentStatus = "已连接"
-				a.agentSessionsLoaded = false
-				a.agentLines = append(a.agentLines,
+				a.chat.state.status = "已连接"
+				a.chat.rt.sessionsLoaded = false
+				a.chat.state.lines = append(a.chat.state.lines,
 					agentLine{Kind: "note", Text: name + " 已就绪。在项目 " + shortPath(cwd) + " 中工作。"})
 				if withoutTools {
-					a.agentLines = append(a.agentLines, agentLine{
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{
 						Kind: "note", Text: "这个 Agent 不接受编辑器的 MCP 工具，已在不带它的情况下启动。",
 					})
 				}
-				if a.agentCanList && !a.agentHistoryLoading {
-					a.loadAgentSessions()
-				}
-				if a.agentImportOpen {
-					a.agentImportName = name
-				}
-				if a.agentPendingHistory != nil {
-					history := *a.agentPendingHistory
-					keep := a.agentPendingKeep
-					a.agentPendingHistory, a.agentPendingKeep = nil, false
-					a.loadAgentSessionKeeping(history, keep)
-				}
 				a.flushChatOutbox(tab)
 			})
-		})
+		}, conn.close)
 	}()
 }
 
@@ -317,7 +316,7 @@ func (a *app) ensureAgentStarted() {
 		a.ensureChatAgent(tab)
 		return
 	}
-	if a.agentConn != nil || a.agentStarting {
+	if a.chat.rt.conn != nil || a.chat.rt.starting {
 		return
 	}
 	chosen := a.agents.Chosen(a.agentChosen)
@@ -337,7 +336,7 @@ func (a *app) startAgentChoice(name string) {
 	}
 	a.agentChosen = name
 	a.chatNew()
-	if a.agentConn == nil && !a.agentStarting {
+	if a.chat.rt.conn == nil && !a.chat.rt.starting {
 		a.startAgent()
 	}
 }
@@ -413,38 +412,6 @@ func (a *app) agentTypeMenu(c *ui.Context, p palette) {
 	})
 }
 
-func (a *app) removeChatWorktree(tab *chatTab) {
-	if tab == nil || tab.worktreePath == "" || a.gitBusy {
-		return
-	}
-	if filepath.Clean(a.root) == filepath.Clean(tab.worktreePath) || tab.state.session == a.agentSession && a.agentConn != nil {
-		a.message, a.messageKind = "请先切换离开或停止正在使用此 worktree 的 Agent，再移除。", "error"
-		return
-	}
-	root, path, backend := tab.worktreeRoot, tab.worktreePath, a.backend
-	if root == "" {
-		root = a.root
-	}
-	a.gitBusy = true
-	go func() {
-		err := removeAgentWorktree(context.Background(), backend, root, path)
-		a.update(func() {
-			a.gitBusy = false
-			if err != nil {
-				a.message, a.messageKind = "移除 worktree 失败："+err.Error(), "error"
-				return
-			}
-			tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase, tab.isolated = "", "", "", "", false
-			if tab.state.session != "" {
-				meta := a.chatMetaOf(tab.state.session, tab.agent)
-				meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = "", "", "", ""
-				a.setChatMeta(tab.state.session, meta, tab.agent)
-			}
-			a.message, a.messageKind = "隔离 worktree 已移除；分支仍保留。", "success"
-		})
-	}()
-}
-
 // shortPath is the last part of a path, for the notes of the panel.
 func shortPath(path string) string {
 	if i := strings.LastIndexAny(path, "/\\"); i >= 0 && i+1 < len(path) {
@@ -455,40 +422,44 @@ func shortPath(path string) string {
 
 // stopAgent ends the agent, and the session with it.
 func (a *app) stopAgent() {
-	a.agentRun++
-	a.agentStarting = false
-	a.agentFailed = false
-	conn := a.agentConn
-	session := a.agentSession
-	a.agentConn, a.agentSession = nil, ""
-	a.agentActiveName = ""
-	a.agentPendingHistory = nil
-	a.agentPendingKeep = false
-	a.agentBusy = false
-	a.agentPending = nil
-	a.agentPlan = nil
-	a.agentConfig = nil
-	a.agentModes = nil
-	a.agentModeID = ""
-	a.agentOptionOpen = ""
-	a.agentCommands = nil
-	a.agentCommand = ""
-	a.agentRefs = nil
+	a.chat.rt.run++
+	a.chat.rt.starting = false
+	a.chat.rt.failed = false
+	conn := a.chat.rt.conn
+	session := a.chat.state.session
+	a.chat.rt.conn, a.chat.state.session = nil, ""
+	a.chat.rt.activeName = ""
+	a.chat.state.historyLoading = false
+	for _, child := range a.chatTabs {
+		if child.parent == a.chat {
+			child.parent = nil
+		}
+	}
+	a.chat.state.busy = false
+	a.chat.state.pending = nil
+	a.chat.state.plan = nil
+	a.chat.state.config = nil
+	a.chat.state.modes = nil
+	a.chat.state.modeID = ""
+	a.chat.state.optionOpen = ""
+	a.chat.state.commands = nil
+	a.chat.state.command = ""
+	a.chat.state.refs = nil
 	a.resetAgentUsage()
-	a.agentMentionOpen = false
-	a.agentSessions = nil
-	a.agentSessionsLoaded = false
-	a.agentHistoryOpen = false
-	a.agentCanLoad = false
-	a.agentCanList = false
-	a.agentCanFork = false
-	a.forkPending = ""
-	a.forkUpdates = nil
-	a.agentLoading = false
-	a.agentStatus = "已停止"
-	if a.agentCancel != nil {
-		a.agentCancel()
-		a.agentCancel = nil
+	a.chat.state.mentionOpen = false
+
+	a.chat.rt.sessionsLoaded = false
+
+	a.chat.rt.canLoad = false
+	a.chat.rt.canList = false
+	a.chat.rt.canFork = false
+	a.chat.rt.forkPending = ""
+	a.chat.rt.forkUpdates = nil
+	a.chat.state.loading = false
+	a.chat.state.status = "已停止"
+	if a.chat.rt.cancel != nil {
+		a.chat.rt.cancel()
+		a.chat.rt.cancel = nil
 	}
 	if conn == nil {
 		return
@@ -518,21 +489,36 @@ func (a *app) incomingAgent(tab *chatTab, run int, message acpMessage) {
 			return
 		}
 		a.update(func() {
-			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+			if run != tab.rt.run || a.chatIndexOf(tab) < 0 {
+				return
+			}
+			target := tab
+			if update.SessionID != "" && update.SessionID != tab.state.session && !(tab.rt.starting && tab.state.session == "") {
+				// Only this connection's children can receive cross-session updates.
+				// A loaded fork handles its own execution, but its creator can
+				// still deliver the title after the fork response.
+				target = nil
+				for _, child := range a.chatTabs {
+					if child.parent != tab || child.state.session != update.SessionID {
+						continue
+					}
+					if child.subagent || child.rt.starting || child.state.loading || update.Update.SessionUpdate == "session_info_update" {
+						target = child
+						break
+					}
+				}
+				if target == nil {
+					if tab.rt.forkPending != "" {
+						tab.rt.forkUpdates = append(tab.rt.forkUpdates, update)
+					}
 					return
 				}
-				// While a fork is being made, the new session has no tab yet: keep
-				// its early updates until the tab is there, and do not put
-				// them in the source conversation.
-				if a.forkPending != "" && update.SessionID != a.agentSession {
-					a.forkUpdates = append(a.forkUpdates, update)
-					return
-				}
+			}
+			a.chatWithTab(target, func() {
 				if agentExecutionUpdate(update.Update.SessionUpdate) {
-					a.touchChatSession(update.SessionID)
+					a.touchChatSession(target, update.SessionID)
 				}
-				a.chatWithSession(update.SessionID, func() { a.applyAgentUpdate(update) })
+				a.applyAgentUpdate(update)
 			})
 		})
 	case "session/request_permission":
@@ -546,17 +532,16 @@ func (a *app) incomingAgent(tab *chatTab, run int, message acpMessage) {
 		id := *message.ID
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
-					if a.agentConn != nil {
-						_ = a.agentConn.reply(id, map[string]any{
-							"outcome": map[string]any{"outcome": "cancelled"},
-						})
+				if run != a.chat.rt.run {
+					return
+				}
+				if ask.SessionID != "" && ask.SessionID != a.chat.state.session {
+					if a.chat.rt.conn != nil {
+						_ = a.chat.rt.conn.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 					}
 					return
 				}
-				a.chatWithSession(ask.SessionID, func() {
-					a.queuePermission(acpPending{id: id, ask: ask})
-				})
+				a.queuePermission(acpPending{id: id, ask: ask})
 			})
 		})
 	case "":
@@ -570,11 +555,11 @@ func (a *app) incomingAgent(tab *chatTab, run int, message acpMessage) {
 		id := *message.ID
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != a.chat.rt.run {
 					return
 				}
-				if a.agentConn != nil {
-					_ = a.agentConn.replyError(id, -32601, "Vael 不支持 "+message.Method)
+				if a.chat.rt.conn != nil {
+					_ = a.chat.rt.conn.replyError(id, -32601, "Vael 不支持 "+message.Method)
 				}
 			})
 		})
@@ -593,20 +578,20 @@ func (a *app) applyAgentUpdate(update acpUpdate) {
 	case "user_message_chunk":
 		// The panel writes what the user said itself, except when a
 		// previous session replays what they said.
-		if a.agentLoading {
+		if a.chat.state.loading {
 			a.appendAgentLine("you", update.Words())
 		}
 	case "tool_call":
 		// A tool the agent takes up, which its updates then follow.
-		for i := range a.agentLines {
-			if a.agentLines[i].Kind == "tool" && a.agentLines[i].ID == update.Update.ToolCallID {
-				a.agentLines[i].Text = toolTitle(update.Update.Title, update.Update.Kind)
-				a.agentLines[i].State = update.Update.Status
-				a.agentLines[i].ToolKind = update.Update.Kind
+		for i := range a.chat.state.lines {
+			if a.chat.state.lines[i].Kind == "tool" && a.chat.state.lines[i].ID == update.Update.ToolCallID {
+				a.chat.state.lines[i].Text = toolTitle(update.Update.Title, update.Update.Kind)
+				a.chat.state.lines[i].State = update.Update.Status
+				a.chat.state.lines[i].ToolKind = update.Update.Kind
 				return
 			}
 		}
-		a.agentLines = append(a.agentLines, agentLine{
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{
 			Kind:     "tool",
 			ID:       update.Update.ToolCallID,
 			Text:     toolTitle(update.Update.Title, update.Update.Kind),
@@ -616,8 +601,8 @@ func (a *app) applyAgentUpdate(update acpUpdate) {
 		})
 		a.followAgent()
 	case "tool_call_update":
-		for i := range a.agentLines {
-			line := &a.agentLines[i]
+		for i := range a.chat.state.lines {
+			line := &a.chat.state.lines[i]
 			if line.Kind != "tool" || line.ID != update.Update.ToolCallID {
 				continue
 			}
@@ -639,34 +624,26 @@ func (a *app) applyAgentUpdate(update acpUpdate) {
 	case "plan":
 		// The plan replaces the one before it: an agent replans as it
 		// learns.
-		a.agentPlan = update.Update.Entries
-		if a.agentPlanOpen || len(update.Update.Entries) > 0 {
-			a.agentPlanOpen = true
+		a.chat.state.plan = update.Update.Entries
+		if a.chat.state.planOpen || len(update.Update.Entries) > 0 {
+			a.chat.state.planOpen = true
 		}
 	case "current_mode_update":
 		if update.Update.CurrentModeID != "" {
-			a.agentModeID = update.Update.CurrentModeID
+			a.chat.state.modeID = update.Update.CurrentModeID
 		}
 	case "config_option_update":
 		// The complete list of the session's selectors, as the agent
 		// changed them itself.
-		a.agentConfig = update.Update.ConfigOptions
+		a.chat.state.config = update.Update.ConfigOptions
 	case "available_commands_update":
 		// The slash commands the agent offers. They are shown as
 		// candidates as soon as "/" is typed in the composer.
-		a.agentCommands = update.Update.AvailableCommands
+		a.chat.state.commands = update.Update.AvailableCommands
 	case "session_info_update":
 		// The session names itself as the conversation moves on, unless
 		// the user named it first.
-		tab := a.chatForSession(update.SessionID)
-		if tab == nil {
-			if a.agentSession != "" {
-				return
-			}
-			// The session is still being made: its name belongs to the
-			// tab that asked for it.
-			tab = a.chatActive()
-		}
+		tab := a.chatActive()
 		if title := strings.TrimSpace(update.Update.Title); title != "" && !tab.renamed {
 			tab.title, tab.titled = title, true
 			a.rememberChatTitle(update.SessionID, tab, title)
@@ -683,14 +660,14 @@ func (a *app) applyAgentUpdate(update acpUpdate) {
 		a.applyAgentCompaction(update)
 	case "plan_update":
 		if plan := update.Update.Plan; plan != nil {
-			a.agentPlan = plan.Entries
+			a.chat.state.plan = plan.Entries
 			if plan.Markdown != "" {
-				a.agentPlan = []acpPlanEntry{{Content: plan.Markdown, Priority: "medium", Status: "in_progress"}}
+				a.chat.state.plan = []acpPlanEntry{{Content: plan.Markdown, Priority: "medium", Status: "in_progress"}}
 			}
-			a.agentPlanOpen = true
+			a.chat.state.planOpen = true
 		}
 	case "plan_removed":
-		a.agentPlan = nil
+		a.chat.state.plan = nil
 	case "subagent_update":
 		// The agent opened a child session of its own: it gets a tab of
 		// its own, as a subagent of the conversation.
@@ -771,7 +748,7 @@ func (a *app) openSubagentTab(update acpUpdate) {
 	state := strings.TrimSpace(update.Update.State)
 	a.ensureChats()
 	for _, tab := range a.chatTabs {
-		if tab.state.session != session {
+		if !tab.subagent || tab.parent != a.chat || tab.state.session != session {
 			continue
 		}
 		if title != "" {
@@ -781,7 +758,7 @@ func (a *app) openSubagentTab(update acpUpdate) {
 		return
 	}
 	now := time.Now().Format(time.RFC3339)
-	tab := &chatTab{id: a.nextChatID(), title: title, agent: a.chosenAgentName(), titled: true, updated: now,
+	tab := &chatTab{id: a.nextChatID(), title: title, agent: a.chatActive().agent, parent: a.chat, titled: true, updated: now,
 		subagent: true, subState: state}
 	tab.state = blankChatState()
 	tab.state.session, tab.state.status = session, "子 Agent"
@@ -820,7 +797,7 @@ func (a *app) showSessionMessage(update acpUpdate, chunk bool) {
 	// way it went.
 	other := recipient
 	arrow := "→"
-	if sender != "" && sender != a.agentSession {
+	if sender != "" && sender != a.chat.state.session {
 		other, arrow = sender, "←"
 	}
 	name := a.chatNameOfSession(other)
@@ -836,7 +813,7 @@ func (a *app) chatNameOfSession(session string) string {
 	if session == "" {
 		return "另一个会话"
 	}
-	if tab := a.chatForSession(session); tab != nil && strings.TrimSpace(tab.title) != "" {
+	if tab := a.chatForSession(a.chatActive().agent, session); tab != nil && strings.TrimSpace(tab.title) != "" {
 		return tab.title
 	}
 	return shortSessionID(session)
@@ -849,18 +826,18 @@ func (a *app) applyAgentUsage(update acpUpdate) {
 	if update.Update.Size <= 0 {
 		return
 	}
-	a.agentUsed, a.agentSize = update.Update.Used, update.Update.Size
+	a.chat.state.used, a.chat.state.size = update.Update.Used, update.Update.Size
 	if cost := update.Update.Cost; cost != nil {
-		a.agentCost, a.agentCostCurrency = cost.Amount, cost.Currency
+		a.chat.state.cost, a.chat.state.costCurrency = cost.Amount, cost.Currency
 	}
 	percent := a.agentUsagePercent()
 	switch {
-	case percent >= 90 && !a.agentUsageWarned:
-		a.agentUsageWarned = true
+	case percent >= 90 && !a.chat.state.usageWarned:
+		a.chat.state.usageWarned = true
 		a.message = fmt.Sprintf("上下文已用 %d%%，建议新建会话或让 Agent 压缩。", percent)
 		a.messageKind = "warning"
 	case percent < 80:
-		a.agentUsageWarned = false
+		a.chat.state.usageWarned = false
 	}
 }
 
@@ -953,12 +930,12 @@ func (a *app) appendAgentLine(kind, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	if n := len(a.agentLines); n > 0 && a.agentLines[n-1].Kind == kind {
-		a.agentLines[n-1].Text += text
+	if n := len(a.chat.state.lines); n > 0 && a.chat.state.lines[n-1].Kind == kind {
+		a.chat.state.lines[n-1].Text += text
 		a.followAgent()
 		return
 	}
-	a.agentLines = append(a.agentLines, agentLine{
+	a.chat.state.lines = append(a.chat.state.lines, agentLine{
 		Kind: kind, Text: text,
 		// What the agent thought is folded away once it is done; the
 		// line in progress shows, as the words come.
@@ -970,14 +947,14 @@ func (a *app) appendAgentLine(kind, text string) {
 // followAgent keeps the conversation at its end, unless the user scrolled
 // away from it, as a chat does while the agent talks.
 func (a *app) followAgent() {
-	if a.agentScroll.MaxY <= 0 || a.agentScroll.Y >= a.agentScroll.MaxY-40 {
-		a.agentScroll.Y = math.MaxFloat32
+	if a.chat.state.scroll.MaxY <= 0 || a.chat.state.scroll.Y >= a.chat.state.scroll.MaxY-40 {
+		a.chat.state.scroll.Y = math.MaxFloat32
 	}
 }
 
 // sendToAgent asks the agent what the box holds.
 func (a *app) sendToAgent() {
-	a.sendAgentText(a.agentInput)
+	a.sendAgentText(a.chat.state.input)
 }
 
 // sendAgentText asks the agent what the words say, as the box and the
@@ -985,13 +962,13 @@ func (a *app) sendToAgent() {
 // as the conversation keeps taking what the user types.
 func (a *app) sendAgentText(text string) {
 	text = strings.TrimSpace(text)
-	refs := a.agentRefs
+	refs := a.chat.state.refs
 	if text == "" && len(refs) == 0 {
 		return
 	}
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" || a.chat.state.loading {
 		if a.agents.Chosen(a.agentChosen) == nil {
-			a.agentLines = append(a.agentLines, agentLine{
+			a.chat.state.lines = append(a.chat.state.lines, agentLine{
 				Kind: "note", Text: "还没有可用的 Agent：先在设置里添加一个。",
 			})
 			if tab := a.chatActive(); tab != nil {
@@ -1005,12 +982,12 @@ func (a *app) sendAgentText(text string) {
 		a.clearAgentComposer()
 		a.markChatActivity(tab)
 		tab.outbox = append(tab.outbox, agentQueued{Text: text, Refs: refs})
-		a.agentFailed = false
+		a.chat.rt.failed = false
 		a.ensureChatAgent(tab)
 		return
 	}
-	if a.agentBusy {
-		a.agentQueue = append(a.agentQueue, agentQueued{Text: text, Refs: refs})
+	if a.chat.state.busy {
+		a.chat.state.queue = append(a.chat.state.queue, agentQueued{Text: text, Refs: refs})
 		a.clearAgentComposer()
 		return
 	}
@@ -1021,9 +998,9 @@ func (a *app) sendAgentText(text string) {
 // clearAgentComposer empties the box once its message went, or joined
 // the queue.
 func (a *app) clearAgentComposer() {
-	a.agentInput, a.agentRefs, a.agentCommand = "", nil, ""
-	a.agentMentionOpen, a.agentMentionDismissed = false, ""
-	a.agentCaret, a.agentCaretPending = 0, -1
+	a.chat.state.input, a.chat.state.refs, a.chat.state.command = "", nil, ""
+	a.chat.state.mentionOpen, a.chat.state.dismissed = false, ""
+	a.chat.state.caret, a.chat.state.caretPending = 0, -1
 }
 
 // sendAgentMessage starts a turn of the session that runs with a message
@@ -1033,7 +1010,7 @@ func (a *app) sendAgentMessage(text string, refs []agentRef) {
 		a.markChatActivity(tab)
 		tab.draft = false
 	}
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" {
 		return
 	}
 	prompt := a.agentPromptBlocksWith(text, refs)
@@ -1041,14 +1018,13 @@ func (a *app) sendAgentMessage(text string, refs []agentRef) {
 	if shown == "" {
 		shown = "（图片）"
 	}
-	a.agentLines = append(a.agentLines, agentLine{Kind: "you", Text: shown})
-	a.agentBusy = true
+	a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "you", Text: shown})
+	a.chat.state.busy = true
 	a.followAgent()
 	a.chatSyncTitle()
-	run, conn, session := a.agentRun, a.agentConn, a.agentSession
-	if tab := a.chatActive(); tab != nil {
-		a.rememberChatTitle(session, tab, tab.title)
-	}
+	tab := a.chatActive()
+	run, conn, session := a.chat.rt.run, a.chat.rt.conn, a.chat.state.session
+	a.rememberChatTitle(session, tab, tab.title)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer cancel()
@@ -1058,28 +1034,28 @@ func (a *app) sendAgentMessage(text string, refs []agentRef) {
 			"prompt":    prompt,
 		}, &result)
 		a.update(func() {
-			a.chatWithSession(session, func() {
-				if run != a.agentRun {
+			a.chatWithTab(tab, func() {
+				if run != a.chat.rt.run || conn != a.chat.rt.conn || session != a.chat.state.session {
 					return
 				}
-				a.agentBusy = false
+				a.chat.state.busy = false
 				if err != nil {
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: err.Error()})
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: err.Error()})
 				} else {
 					switch result.StopReason {
 					case "cancelled":
-						a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "本轮已取消。"})
+						a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "本轮已取消。"})
 					case "input_required":
-						a.agentLines = append(a.agentLines, agentLine{
+						a.chat.state.lines = append(a.chat.state.lines, agentLine{
 							Kind: "note", Text: "Agent 需要你的补充：直接回答即可。",
 						})
 					case "refusal":
-						a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "Agent 拒绝了这个请求。"})
+						a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "Agent 拒绝了这个请求。"})
 					}
 				}
 				// The messages that waited for this turn go now, in order.
 				a.flushAgentQueue()
-				if err == nil && result.StopReason != "cancelled" && !a.agentBusy {
+				if err == nil && result.StopReason != "cancelled" && !a.chat.state.busy {
 					a.notifyAgentDone()
 				}
 			})
@@ -1098,16 +1074,16 @@ func (a *app) notifyAgentDone() {
 		title = tab.title + " · 完成"
 	}
 	body := "回到 Vael 继续对话。"
-	for i := len(a.agentLines) - 1; i >= 0; i-- {
-		if a.agentLines[i].Kind == "agent" {
-			if words := strings.TrimSpace(a.agentLines[i].Text); words != "" {
+	for i := len(a.chat.state.lines) - 1; i >= 0; i-- {
+		if a.chat.state.lines[i].Kind == "agent" {
+			if words := strings.TrimSpace(a.chat.state.lines[i].Text); words != "" {
 				body = firstLines(words, 2)
 			}
 			break
 		}
 	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
-		ID:    "vael-agent-" + a.agentSession,
+		ID:    "vael-agent-" + a.chat.state.session,
 		Title: title,
 		Body:  body,
 		Group: "vael-agent",
@@ -1118,14 +1094,14 @@ func (a *app) notifyAgentDone() {
 // flushAgentQueue starts the next message that waited while the agent
 // worked, if one waits and no turn runs.
 func (a *app) flushAgentQueue() {
-	if a.agentBusy || len(a.agentQueue) == 0 {
+	if a.chat.state.busy || len(a.chat.state.queue) == 0 {
 		return
 	}
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" {
 		return
 	}
-	item := a.agentQueue[0]
-	a.agentQueue = a.agentQueue[1:]
+	item := a.chat.state.queue[0]
+	a.chat.state.queue = a.chat.state.queue[1:]
 	a.sendAgentMessage(item.Text, item.Refs)
 }
 
@@ -1136,14 +1112,14 @@ func (a *app) flushChatOutbox(tab *chatTab) {
 	if tab == nil || len(tab.outbox) == 0 {
 		return
 	}
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" {
 		return
 	}
 	items := tab.outbox
 	tab.outbox = nil
 	for _, item := range items {
-		if a.agentBusy {
-			a.agentQueue = append(a.agentQueue, item)
+		if a.chat.state.busy {
+			a.chat.state.queue = append(a.chat.state.queue, item)
 			continue
 		}
 		a.sendAgentMessage(item.Text, item.Refs)
@@ -1154,13 +1130,13 @@ func (a *app) flushChatOutbox(tab *chatTab) {
 // queue, and the turn that runs is cancelled, so that the agent reads it
 // as soon as it stops.
 func (a *app) steerAgent(index int) {
-	if index < 0 || index >= len(a.agentQueue) {
+	if index < 0 || index >= len(a.chat.state.queue) {
 		return
 	}
-	item := a.agentQueue[index]
-	a.agentQueue = append(a.agentQueue[:index], a.agentQueue[index+1:]...)
-	a.agentQueue = append([]agentQueued{item}, a.agentQueue...)
-	if !a.agentBusy {
+	item := a.chat.state.queue[index]
+	a.chat.state.queue = append(a.chat.state.queue[:index], a.chat.state.queue[index+1:]...)
+	a.chat.state.queue = append([]agentQueued{item}, a.chat.state.queue...)
+	if !a.chat.state.busy {
 		a.flushAgentQueue()
 		return
 	}
@@ -1170,21 +1146,21 @@ func (a *app) steerAgent(index int) {
 // editQueuedAgent takes a waiting message back to the box, with its
 // references, so that it can be changed before it goes.
 func (a *app) editQueuedAgent(index int) {
-	if index < 0 || index >= len(a.agentQueue) {
+	if index < 0 || index >= len(a.chat.state.queue) {
 		return
 	}
-	item := a.agentQueue[index]
-	a.agentQueue = append(a.agentQueue[:index], a.agentQueue[index+1:]...)
+	item := a.chat.state.queue[index]
+	a.chat.state.queue = append(a.chat.state.queue[:index], a.chat.state.queue[index+1:]...)
 	switch {
 	case item.Text == "":
 		// Only the references were waiting.
-	case a.agentInput == "":
-		a.agentInput = item.Text
+	case a.chat.state.input == "":
+		a.chat.state.input = item.Text
 	default:
-		a.agentInput = strings.TrimRight(a.agentInput, "\n") + "\n" + item.Text
+		a.chat.state.input = strings.TrimRight(a.chat.state.input, "\n") + "\n" + item.Text
 	}
-	a.agentRefs = append(a.agentRefs, item.Refs...)
-	a.agentCaretPending = len([]rune(a.agentInput))
+	a.chat.state.refs = append(a.chat.state.refs, item.Refs...)
+	a.chat.state.caretPending = len([]rune(a.chat.state.input))
 }
 
 // queuePermission puts a request of the agent in line, or answers it at
@@ -1192,31 +1168,31 @@ func (a *app) editQueuedAgent(index int) {
 func (a *app) queuePermission(pending acpPending) {
 	ask := pending.ask
 	key := permissionKey(ask)
-	if option, ok := a.agentAllowed[key]; ok {
-		if a.agentConn != nil {
-			_ = a.agentConn.reply(pending.id, map[string]any{
+	if option, ok := a.chat.state.allowed[key]; ok {
+		if a.chat.rt.conn != nil {
+			_ = a.chat.rt.conn.reply(pending.id, map[string]any{
 				"outcome": map[string]any{"outcome": "selected", "optionId": option},
 			})
-			a.agentLines = append(a.agentLines, agentLine{
+			a.chat.state.lines = append(a.chat.state.lines, agentLine{
 				Kind: "note", Text: "已允许（此前选择了总是允许）：" + toolTitle(ask.ToolCall.Title, ask.ToolCall.Kind),
 			})
 			a.followAgent()
 		}
 		return
 	}
-	if option, ok := a.agentDenied[key]; ok {
-		if a.agentConn != nil {
-			_ = a.agentConn.reply(pending.id, map[string]any{
+	if option, ok := a.chat.state.denied[key]; ok {
+		if a.chat.rt.conn != nil {
+			_ = a.chat.rt.conn.reply(pending.id, map[string]any{
 				"outcome": map[string]any{"outcome": "selected", "optionId": option},
 			})
-			a.agentLines = append(a.agentLines, agentLine{
+			a.chat.state.lines = append(a.chat.state.lines, agentLine{
 				Kind: "note", Text: "已拒绝（此前选择了总是拒绝）：" + toolTitle(ask.ToolCall.Title, ask.ToolCall.Kind),
 			})
 			a.followAgent()
 		}
 		return
 	}
-	a.agentPending = append(a.agentPending, pending)
+	a.chat.state.pending = append(a.chat.state.pending, pending)
 }
 
 // permissionKey is what a request of the agent is remembered by when the
@@ -1231,34 +1207,34 @@ func permissionKey(ask acpPermission) string {
 // answerAgent says yes or no to what the agent asked, and lets the next
 // question in line show.
 func (a *app) answerAgent(option acpPermissionOption) {
-	if len(a.agentPending) == 0 {
+	if len(a.chat.state.pending) == 0 {
 		return
 	}
-	pending := a.agentPending[0]
-	a.agentPending = a.agentPending[1:]
+	pending := a.chat.state.pending[0]
+	a.chat.state.pending = a.chat.state.pending[1:]
 	title := toolTitle(pending.ask.ToolCall.Title, pending.ask.ToolCall.Kind)
 	if strings.HasPrefix(option.Kind, "allow") {
-		if option.Kind == "allow_always" && a.agentConn != nil {
-			if a.agentAllowed == nil {
-				a.agentAllowed = map[string]string{}
+		if option.Kind == "allow_always" && a.chat.rt.conn != nil {
+			if a.chat.state.allowed == nil {
+				a.chat.state.allowed = map[string]string{}
 			}
-			a.agentAllowed[permissionKey(pending.ask)] = option.OptionID
+			a.chat.state.allowed[permissionKey(pending.ask)] = option.OptionID
 		}
-		a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "已允许：" + title})
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已允许：" + title})
 	} else {
-		if option.Kind == "reject_always" && a.agentConn != nil {
-			if a.agentDenied == nil {
-				a.agentDenied = map[string]string{}
+		if option.Kind == "reject_always" && a.chat.rt.conn != nil {
+			if a.chat.state.denied == nil {
+				a.chat.state.denied = map[string]string{}
 			}
-			a.agentDenied[permissionKey(pending.ask)] = option.OptionID
+			a.chat.state.denied[permissionKey(pending.ask)] = option.OptionID
 		}
-		a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "已拒绝：" + title})
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已拒绝：" + title})
 	}
 	a.followAgent()
-	if a.agentConn == nil {
+	if a.chat.rt.conn == nil {
 		return
 	}
-	_ = a.agentConn.reply(pending.id, map[string]any{
+	_ = a.chat.rt.conn.reply(pending.id, map[string]any{
 		"outcome": map[string]any{"outcome": "selected", "optionId": option.OptionID},
 	})
 }
@@ -1267,104 +1243,6 @@ func (a *app) answerAgent(option acpPermissionOption) {
 // the agent, and the box to ask it something.
 func (a *app) agentView(c *ui.Context, p palette) {
 	a.agentSessionListView(c, p)
-}
-
-// agentToolbar is the bar of the panel: the agent it starts, and whether
-// one runs.
-func (a *app) agentToolbar(c *ui.Context, p palette) {
-	name := "选择 Agent"
-	if chosen := a.agents.Chosen(a.agentChosen); chosen != nil {
-		name = chosen.Name
-	}
-	ui.Row(c).FillWidth().Height(32).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-		selector := ui.ButtonBase(c).Height(24).Padding(0, 6).Radius(5).Gap(4).
-			AlignItems(ui.Center).Label("Agent：" + name)
-		if a.agentMenuOpen {
-			selector.Background(p.selected)
-		} else if selector.Hovered() {
-			selector.Background(p.edge)
-		}
-		selector.Children(func() {
-			if chosen := a.agents.Chosen(a.agentChosen); chosen != nil {
-				a.drawAgentIcon(c, *chosen, 13, p.muted)
-			} else {
-				ui.Icon(c, agentIcon).Size(13, 13).TextColor(p.muted)
-			}
-			ui.Text(c, name).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
-			ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
-		})
-		if selector.Clicked() {
-			a.agentMenuOpen = !a.agentMenuOpen
-		}
-		menu := ui.Popover(c, selector, &a.agentMenuOpen, func() { a.agentMenu(c, p) })
-		if menu.Valid() {
-			menu.AttachTo(selector, ui.AnchorTopStart, ui.AnchorBottomStart)
-		}
-		a.agentNewChatButton(c, p)
-		a.agentImportButton(c, p)
-		ui.Box(c).Grow(1)
-		// The running turn can be stopped from the composer.
-		if a.agentStatus != "" {
-			ui.Text(c, a.agentStatus).FontSize(10).TextColor(p.muted)
-		}
-		if a.agentConn == nil && smallIconButton(c, playIcon, "启动 Agent", p) {
-			a.retryChatAgent(a.chatActive())
-		}
-	})
-}
-
-// agentMenu is the list of the agents the panel can start.
-func (a *app) agentMenu(c *ui.Context, p palette) {
-	ui.Column(c).Width(260).Padding(6).Gap(2).Children(func() {
-		if len(a.agents.Items) == 0 {
-			ui.Text(c, "还没有配置 Agent").FontSize(11).TextColor(p.muted).Padding(6, 8)
-		}
-		for _, agent := range a.agents.Items {
-			agent := agent
-			b := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 8).Gap(8).
-				Radius(5).AlignItems(ui.Center).Label(agent.Name)
-			if b.Hovered() {
-				b.Background(p.edge)
-			}
-			b.Children(func() {
-				a.drawAgentIcon(c, agent, 14, p.muted)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, agent.Name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-					ui.Text(c, agent.Command).FontSize(9.5).TextColor(p.muted).
-						Font("monospace").SingleLine().Ellipsis("…")
-				})
-				if agent.Name == a.agentChosen || (a.agentChosen == "" && agent.Name == a.agents.Default) {
-					ui.Icon(c, checkIcon).Size(11, 11).TextColor(p.accent)
-				}
-			})
-			if b.Clicked() {
-				a.agentMenuOpen = false
-				if a.agentConn != nil {
-					a.stopAgent()
-				}
-				a.agentChosen = agent.Name
-				// The conversation now belongs to the agent the user chose.
-				if tab := a.chatActive(); tab != nil {
-					tab.agent = agent.Name
-				}
-				a.agentRun++
-				a.agentLines = nil
-				a.agentConfig = nil
-				a.agentModes = nil
-				a.agentModeID = ""
-				a.agentOptionOpen = ""
-				a.agentSessions = nil
-				a.agentHistoryOpen = false
-				a.agentStatus = ""
-				a.startAgent()
-			}
-		}
-		ui.Divider(c).Margin(4, 0)
-		a.agentMenuItem(c, p, plusIcon, "在设置中添加…", func() {
-			a.agentMenuOpen = false
-			a.settingsOpen = true
-		})
-	})
 }
 
 // agentMenuItem is a choice of the agent menu.
@@ -1386,23 +1264,21 @@ func (a *app) agentMenuItem(c *ui.Context, p palette, icon *ui.SVG, text string,
 // restartAgentSession makes a new session of the agent that runs, so that
 // it starts the project afresh.
 func (a *app) restartAgentSession() {
-	if a.agentConn == nil || a.agentStarting {
+	if a.chat.rt.conn == nil || a.chat.rt.starting {
 		return
 	}
 	a.ensureChats()
 	tab := a.chatActive()
-	a.chatSave()
-	a.agentRun++
-	conn, projectRoot := a.agentConn, a.root
-	backend, tab := a.backend, tab
+	conn, projectRoot := a.chat.rt.conn, a.root
+	backend, defaults := a.backend, maps.Clone(a.agentDefaults(tab.agent))
 	worktreePath, worktreeBranch, worktreeBase := tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
 	connection := a.connection
-	run := a.agentRun
-	a.agentStarting = true
-	a.agentFailed = false
-	a.agentSession = ""
+	run := a.chat.rt.run
+	a.chat.rt.starting = true
+	a.chat.rt.failed = false
+	a.chat.state.session = ""
 	a.resetAgentUsage()
-	a.agentStatus = "新建会话中…"
+	a.chat.state.status = "新建会话中…"
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1414,11 +1290,11 @@ func (a *app) restartAgentSession() {
 				if worktreeErr != nil {
 					a.update(func() {
 						a.chatWithTab(tab, func() {
-							if run == a.agentRun && a.agentConn == conn {
-								a.agentStarting = false
-								a.agentFailed = true
-								a.agentStatus = "worktree 创建失败"
-								a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: worktreeErr.Error()})
+							if run == a.chat.rt.run && a.chat.rt.conn == conn {
+								a.chat.rt.starting = false
+								a.chat.rt.failed = true
+								a.chat.state.status = "worktree 创建失败"
+								a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: worktreeErr.Error()})
 							}
 						})
 					})
@@ -1427,10 +1303,12 @@ func (a *app) restartAgentSession() {
 			}
 			cwd = worktreePath
 			a.update(func() {
+				if tab.rt.run != run || a.chatIndexOf(tab) < 0 {
+					return
+				}
 				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.worktreesLoading = false
-					a.loadWorktrees()
+					a.refreshWorktrees()
 				}
 			})
 		}
@@ -1448,47 +1326,46 @@ func (a *app) restartAgentSession() {
 		var withoutTools bool
 		session, withoutTools, err := newAgentSession(ctx, conn, cwd, mcpServers)
 		if err == nil && session.SessionID != "" {
-			if defaults := a.agentDefaults(a.chosenAgentName()); len(defaults) > 0 {
+			if len(defaults) > 0 {
 				session.ConfigOptions = applyAgentDefaults(ctx, conn, session.SessionID, defaults, session.ConfigOptions)
 			}
 		}
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun || a.agentConn != conn {
+				if run != a.chat.rt.run || a.chat.rt.conn != conn {
 					return
 				}
 				if err != nil {
-					a.agentStarting = false
-					a.agentFailed = true
-					a.agentStatus = "新建会话失败"
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: err.Error()})
+					a.chat.rt.starting = false
+					a.chat.rt.failed = true
+					a.chat.state.status = "新建会话失败"
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: err.Error()})
 					return
 				}
-				a.agentStarting = false
-				a.agentFailed = false
+				a.chat.rt.starting = false
+				a.chat.rt.failed = false
 				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
 				if worktreePath != "" && a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.worktreesLoading = false
-					a.loadWorktrees()
+					a.refreshWorktrees()
 				}
-				a.agentSession = session.SessionID
-				a.markChatCreated(session.SessionID, a.chosenAgentName())
+				a.chat.state.session = session.SessionID
+				a.markChatCreated(session.SessionID, tab.agent)
 				if worktreePath != "" {
-					meta := a.chatMetaOf(session.SessionID, a.chosenAgentName())
+					meta := a.chatMetaOf(session.SessionID, tab.agent)
 					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
-					a.setChatMeta(session.SessionID, meta, a.chosenAgentName())
+					a.setChatMeta(session.SessionID, meta, tab.agent)
 				}
-				a.agentConfig = session.ConfigOptions
-				a.agentModes = session.Modes.AvailableModes
-				a.agentModeID = session.Modes.CurrentModeID
+				a.chat.state.config = session.ConfigOptions
+				a.chat.state.modes = session.Modes.AvailableModes
+				a.chat.state.modeID = session.Modes.CurrentModeID
 				if session.AvailableCommands != nil {
-					a.agentCommands = session.AvailableCommands
+					a.chat.state.commands = session.AvailableCommands
 				}
-				a.agentStatus = "已连接"
-				a.agentSessionsLoaded = false
-				a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "已开始新的会话。"})
+				a.chat.state.status = "已连接"
+				a.chat.rt.sessionsLoaded = false
+				a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已开始新的会话。"})
 				if withoutTools {
-					a.agentLines = append(a.agentLines, agentLine{
+					a.chat.state.lines = append(a.chat.state.lines, agentLine{
 						Kind: "note", Text: "这个 Agent 不接受编辑器的 MCP 工具，已在不带它的情况下启动。",
 					})
 				}
@@ -1502,54 +1379,46 @@ func (a *app) restartAgentSession() {
 // opens it in a tab of its own: the conversation before the fork stays as
 // it was.
 func (a *app) forkAgentSession(source string) {
-	if a.agentConn == nil || source == "" {
+	if a.chat.rt.conn == nil || source == "" {
 		a.message = "先启动 Agent，再分叉会话。"
 		return
 	}
-	if !a.agentCanFork {
+	if !a.chat.rt.canFork {
 		a.message = "这个 Agent 不支持分叉会话（session/fork）。"
 		return
 	}
-	if a.forkPending != "" {
+	if a.chat.rt.forkPending != "" {
 		return
 	}
-	a.chatSave()
 	parent := a.chatActive()
 	name := "新会话"
-	if tab := a.chatForSession(source); tab != nil && strings.TrimSpace(tab.title) != "" {
+	if tab := a.chatForSession(parent.agent, source); tab != nil && strings.TrimSpace(tab.title) != "" {
 		name = tab.title
 	}
-	a.forkPending = source
-	a.chatSave()
-	run, conn := a.agentRun, a.agentConn
+	a.chat.rt.forkPending = source
+	run, conn := a.chat.rt.run, a.chat.rt.conn
+	cwd := a.root
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	go func() {
+		defer cancel()
 		var session acpSession
 		err := conn.call(ctx, "session/fork", map[string]any{
-			"sessionId": source, "cwd": a.root, "mcpServers": []any{},
+			"sessionId": source, "cwd": cwd, "mcpServers": []any{},
 		}, &session)
 		a.update(func() {
-			defer cancel()
-			if a.chatActive() != parent {
-				i := a.chatIndexOf(parent)
-				if i < 0 {
-					a.forkUpdates = nil
-					return
-				}
-				a.chatSave()
-				a.chatActivate(i)
-			}
-			a.forkPending = ""
-			if run != a.agentRun || a.agentConn != conn {
-				a.forkUpdates = nil
+			if a.chatIndexOf(parent) < 0 || run != parent.rt.run || parent.rt.conn != conn {
 				return
 			}
-			if err != nil {
-				a.forkUpdates = nil
+			parent.rt.forkPending = ""
+			if err != nil || session.SessionID == "" {
+				parent.rt.forkUpdates = nil
+				if err == nil {
+					err = fmt.Errorf("Agent 未返回会话 ID")
+				}
 				a.message, a.messageKind = "分叉失败："+err.Error(), "error"
 				return
 			}
-			a.openForkedChat(source, name, session)
+			a.openForkedChat(parent, name, session)
 		})
 	}()
 }
@@ -1557,12 +1426,9 @@ func (a *app) forkAgentSession(source string) {
 // openForkedChat is the tab of a session the agent forked from another
 // one: it holds the new session, its selectors, and a note of where it
 // came from.
-func (a *app) openForkedChat(source, name string, session acpSession) {
-	// The updates of the fork that came before its tab are the parent's
-	// to give; they would be lost when the new tab's runtime is loaded.
-	updates := a.forkUpdates
-	a.forkUpdates = nil
-	a.chatSave()
+func (a *app) openForkedChat(parent *chatTab, name string, session acpSession) {
+	updates := parent.rt.forkUpdates
+	parent.rt.forkUpdates = nil
 	state := blankChatState()
 	state.session, state.status = session.SessionID, "已连接"
 	state.config = session.ConfigOptions
@@ -1572,43 +1438,35 @@ func (a *app) openForkedChat(source, name string, session acpSession) {
 		state.commands = session.AvailableCommands
 	}
 	state.lines = append(state.lines, agentLine{Kind: "note", Text: "已从「" + name + "」分叉出新会话。"})
-	tab := &chatTab{id: a.nextChatID(), title: "分叉：" + name, agent: a.chosenAgentName(),
+	tab := &chatTab{id: a.nextChatID(), title: "分叉：" + name, agent: parent.agent, parent: parent,
 		updated: time.Now().Format(time.RFC3339), state: state}
-	// A fork is a session of its own: the tab starts its own agent and
-	// loads what the fork copied.
-	if session.SessionID != "" {
-		tab.rt.pendingHistory = &acpSessionInfo{
-			SessionID: session.SessionID, Agent: tab.agent, Title: tab.title,
-		}
-		tab.rt.pendingKeep = true
-	}
 	a.chatTabs = append(a.chatTabs, tab)
-	a.chatActivate(len(a.chatTabs) - 1)
+	a.chatSelect(len(a.chatTabs) - 1)
 	a.markChatCreated(session.SessionID, tab.agent)
 	a.openChatTab(tab)
 	// What the agent said about the fork before it had a tab goes here.
 	for _, update := range updates {
-		a.applyAgentUpdate(update)
+		if update.SessionID == session.SessionID {
+			a.applyAgentUpdate(update)
+		}
 	}
-	a.forkUpdates = nil
-	a.agentSessionsLoaded = false
 	a.followAgent()
 }
 
 // cancelAgentPrompt ends the turn that runs.
 func (a *app) cancelAgentPrompt() {
-	if a.agentConn == nil || a.agentSession == "" {
+	if a.chat.rt.conn == nil || a.chat.state.session == "" {
 		return
 	}
-	_ = a.agentConn.notify("session/cancel", map[string]any{"sessionId": a.agentSession})
+	_ = a.chat.rt.conn.notify("session/cancel", map[string]any{"sessionId": a.chat.state.session})
 	// The requests the agent asked are answered as cancelled, so that it
 	// does not wait on them.
-	for _, pending := range a.agentPending {
-		_ = a.agentConn.reply(pending.id, map[string]any{
+	for _, pending := range a.chat.state.pending {
+		_ = a.chat.rt.conn.reply(pending.id, map[string]any{
 			"outcome": map[string]any{"outcome": "cancelled"},
 		})
 	}
-	a.agentPending = nil
+	a.chat.state.pending = nil
 }
 
 // agentEmptyView says what the panel does, before anything runs.
@@ -1659,7 +1517,7 @@ func (a *app) agentLineView(c *ui.Context, p palette, line *agentLine, index int
 	case "you":
 		a.agentMessageView(c, p, line, true, false)
 	default:
-		a.agentMessageView(c, p, line, false, a.agentBusy && index == len(a.agentLines)-1)
+		a.agentMessageView(c, p, line, false, a.chat.state.busy && index == len(a.chat.state.lines)-1)
 	}
 }
 
@@ -1684,7 +1542,7 @@ func (a *app) agentThoughtView(c *ui.Context, p palette, line *agentLine, index 
 	// The thought in progress shows while the agent is busy; once it is
 	// done, it folds away unless the user opened it.
 	open := !line.Collapsed
-	if a.agentBusy && index == len(a.agentLines)-1 {
+	if a.chat.state.busy && index == len(a.chat.state.lines)-1 {
 		open = true
 	}
 	ui.Column(c).FillWidth().BorderWidth(0, 0, 0, 2).BorderColor(p.edge).
@@ -1710,7 +1568,7 @@ func (a *app) agentThoughtView(c *ui.Context, p palette, line *agentLine, index 
 			line.Collapsed = !line.Collapsed
 		}
 		if open {
-			a.agentMarkdownLine(c, p, line, 10.5, a.agentBusy && index == len(a.agentLines)-1, p.muted)
+			a.agentMarkdownLine(c, p, line, 10.5, a.chat.state.busy && index == len(a.chat.state.lines)-1, p.muted)
 		}
 	})
 }
@@ -1933,7 +1791,7 @@ func agentSpans(text string, size float32, color ui.Color, p palette) []ui.Span 
 // agentScrollButton goes back to the end of the conversation, floating
 // over it when the user has scrolled away.
 func (a *app) agentScrollButton(c *ui.Context, p palette) {
-	if a.agentScroll.MaxY <= 0 || a.agentScroll.Y >= a.agentScroll.MaxY-24 {
+	if a.chat.state.scroll.MaxY <= 0 || a.chat.state.scroll.Y >= a.chat.state.scroll.MaxY-24 {
 		return
 	}
 	ui.Row(c).Absolute().Left(0).Right(0).Bottom(10).Height(28).Justify(ui.Center).Children(func() {
@@ -1947,7 +1805,7 @@ func (a *app) agentScrollButton(c *ui.Context, p palette) {
 		})
 		b.Tooltip("回到底部")
 		if b.Clicked() {
-			a.agentScroll.ScrollTo(a.agentScroll.X, math.MaxFloat32, ui.Smooth)
+			a.chat.state.scroll.ScrollTo(a.chat.state.scroll.X, math.MaxFloat32, ui.Smooth)
 		}
 	})
 }
@@ -1955,8 +1813,8 @@ func (a *app) agentScrollButton(c *ui.Context, p palette) {
 // agentBusyView says what the agent is doing, after the last line.
 func (a *app) agentBusyView(c *ui.Context, p palette) {
 	label := "正在回答…"
-	if n := len(a.agentLines); n > 0 {
-		last := a.agentLines[n-1]
+	if n := len(a.chat.state.lines); n > 0 {
+		last := a.chat.state.lines[n-1]
 		switch {
 		case last.Kind == "thought":
 			label = "正在思考…"
@@ -1988,11 +1846,11 @@ func (a *app) agentMark(c *ui.Context, p palette, state string) {
 // agentPlanView is the plan the agent keeps for its work, above the box
 // that asks it something.
 func (a *app) agentPlanView(c *ui.Context, p palette) {
-	if len(a.agentPlan) == 0 {
+	if len(a.chat.state.plan) == 0 {
 		return
 	}
 	done := 0
-	for _, entry := range a.agentPlan {
+	for _, entry := range a.chat.state.plan {
 		if entry.Status == "completed" {
 			done++
 		}
@@ -2004,23 +1862,23 @@ func (a *app) agentPlanView(c *ui.Context, p palette) {
 		}
 		header.Children(func() {
 			icon := chevronDownIcon
-			if !a.agentPlanOpen {
+			if !a.chat.state.planOpen {
 				icon = chevronRightIcon
 			}
 			ui.Icon(c, icon).Size(9, 9).TextColor(p.muted)
 			ui.Text(c, "任务").FontSize(11).FontWeight(650).TextColor(p.text)
-			ui.Textf(c, "%d/%d", done, len(a.agentPlan)).FontSize(9.5).
+			ui.Textf(c, "%d/%d", done, len(a.chat.state.plan)).FontSize(9.5).
 				TextColor(p.muted).FontFeatures("tnum").Grow(1)
 		})
 		if header.Clicked() {
-			a.agentPlanOpen = !a.agentPlanOpen
+			a.chat.state.planOpen = !a.chat.state.planOpen
 		}
-		if !a.agentPlanOpen {
+		if !a.chat.state.planOpen {
 			return
 		}
 		ui.Scroll(c).FillWidth().MaxHeight(160).Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
-				for _, entry := range a.agentPlan {
+				for _, entry := range a.chat.state.plan {
 					entry := entry
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 						a.agentMark(c, p, entry.Status)
@@ -2040,10 +1898,10 @@ func (a *app) agentPlanView(c *ui.Context, p palette) {
 // agentPermissionView asks what the agent asked to do, and waits for the
 // answer the agent offered.
 func (a *app) agentPermissionView(c *ui.Context, p palette) {
-	if len(a.agentPending) == 0 {
+	if len(a.chat.state.pending) == 0 {
 		return
 	}
-	ask := a.agentPending[0].ask
+	ask := a.chat.state.pending[0].ask
 	ui.Column(c).FillWidth().Padding(8, 10).Gap(5).Background(p.warnSoft).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, toolKindIcon(ask.ToolCall.Kind)).Size(12, 12).TextColor(p.warn)
@@ -2073,8 +1931,8 @@ func (a *app) agentPermissionView(c *ui.Context, p palette) {
 				}
 			}
 		})
-		if len(a.agentPending) > 1 {
-			ui.Textf(c, "Agent 还在等你回答另外 %d 个请求。", len(a.agentPending)-1).
+		if len(a.chat.state.pending) > 1 {
+			ui.Textf(c, "Agent 还在等你回答另外 %d 个请求。", len(a.chat.state.pending)-1).
 				FontSize(9.5).TextColor(p.muted)
 		} else {
 			ui.Text(c, "Agent 在这一步等你回答。").
@@ -2117,7 +1975,7 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 		return
 	}
 	ui.Column(c).FillWidth().Padding(8).Gap(4).Children(func() {
-		if len(a.agentConfig) > 0 || len(a.agentModes) > 0 {
+		if len(a.chat.state.config) > 0 || len(a.chat.state.modes) > 0 {
 			a.agentConfigBar(c, p)
 		}
 		a.agentQueueChips(c, p)
@@ -2129,7 +1987,7 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 		var input ui.Element
 		box := ui.Box(c).FillWidth()
 		box.Children(func() {
-			input = ui.TextArea(c, &a.agentInput).FillWidth().Lines(2, 6).MinHeight(46).
+			input = ui.TextArea(c, &a.chat.state.input).FillWidth().Lines(2, 6).MinHeight(46).
 				Padding(6, 40, 6, 8).Placeholder("询问 Agent… @ 引用文件 / 使用命令").Label("Agent 输入")
 			input.OnPaste(func(text string) bool {
 				data := c.Services().ReadClipboardData(transfer.PNG)
@@ -2144,7 +2002,7 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 				return true
 			})
 			input.OnTextKey(func(k ui.TextKey) bool {
-				if a.agentMentionOpen && (k.Key == ui.KeyDown || k.Key == ui.KeyUp) {
+				if a.chat.state.mentionOpen && (k.Key == ui.KeyDown || k.Key == ui.KeyUp) {
 					if candidates := a.agentCandidates(); len(candidates) > 0 {
 						if k.Key == ui.KeyDown && a.agentMentionSelected < len(candidates)-1 {
 							a.agentMentionSelected++
@@ -2155,7 +2013,7 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 						return true
 					}
 				}
-				if k.Key == ui.KeyEnter && k.Mods == 0 && a.agentMentionOpen {
+				if k.Key == ui.KeyEnter && k.Mods == 0 && a.chat.state.mentionOpen {
 					if candidates := a.agentCandidates(); len(candidates) > 0 {
 						selected := max(0, min(a.agentMentionSelected, len(candidates)-1))
 						a.chooseAgentCandidate(candidates[selected])
@@ -2169,7 +2027,7 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 					return false
 				}
 				text := k.Text()
-				hadRefs := len(a.agentRefs) > 0
+				hadRefs := len(a.chat.state.refs) > 0
 				a.sendAgentText(text)
 				if strings.TrimSpace(text) != "" || hadRefs {
 					k.SetText("")
@@ -2185,24 +2043,24 @@ func (a *app) agentComposer(c *ui.Context, p palette) {
 			box.Border(1, p.accent)
 		}
 		_, caret := input.TextSelection()
-		a.agentCaret = caret
-		if a.agentCaretPending >= 0 {
-			input.SetTextSelection(a.agentCaretPending, a.agentCaretPending)
-			a.agentCaret = a.agentCaretPending
-			a.agentCaretPending = -1
+		a.chat.state.caret = caret
+		if a.chat.state.caretPending >= 0 {
+			input.SetTextSelection(a.chat.state.caretPending, a.chat.state.caretPending)
+			a.chat.state.caret = a.chat.state.caretPending
+			a.chat.state.caretPending = -1
 		}
 		a.updateAgentToken()
 		a.agentCompletion(c, p, input)
 		hint := "Enter 发送 · Shift+Enter 换行 · @ 引用文件 · / 命令 · 粘贴图片"
 		switch {
-		case a.agentBusy:
+		case a.chat.state.busy:
 			hint = "正在工作… Enter 加入队列 · 点右下角停止"
-			if len(a.agentQueue) > 0 {
+			if len(a.chat.state.queue) > 0 {
 				hint = "正在工作… 队列里的消息在完成后依次发送"
 			}
-		case a.agentStarting:
+		case a.chat.rt.starting:
 			hint = "正在启动 Agent… 现在发送的消息会在连接后送出"
-		case a.agentConn == nil:
+		case a.chat.rt.conn == nil:
 			hint = "发送即启动 Agent · Shift+Enter 换行 · @ 引用文件 · / 命令"
 		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2239,8 +2097,8 @@ func (a *app) agentSubagentComposer(c *ui.Context, p palette, tab *chatTab) {
 // agentSendButton is the send of the composer, and the stop of the turn
 // that runs: one button, whose mark says which it is.
 func (a *app) agentSendButton(c *ui.Context, p palette) {
-	busy := a.agentBusy
-	ready := strings.TrimSpace(a.agentInput) != "" || len(a.agentRefs) > 0
+	busy := a.chat.state.busy
+	ready := strings.TrimSpace(a.chat.state.input) != "" || len(a.chat.state.refs) > 0
 	enabled := busy || ready
 	icon, tip := arrowUpIcon, "发送"
 	if busy {

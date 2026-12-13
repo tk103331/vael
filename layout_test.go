@@ -20,9 +20,9 @@ func TestTheConversationKeepsTheComposerInView(t *testing.T) {
 	a.rightSection = "agent"
 	a.ensureChats()
 	a.chatActive().draft = false
-	a.agentStatus = "已连接"
+	a.chat.state.status = "已连接"
 	for i := 0; i < 60; i++ {
-		a.agentLines = append(a.agentLines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})
 	}
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
@@ -43,8 +43,8 @@ func TestTheConversationKeepsTheComposerInView(t *testing.T) {
 		send.Y < input.Y || send.Y+send.H > input.Y+input.H {
 		t.Fatalf("the button is not inside the box: %+v, %+v", send, input)
 	}
-	if a.agentScroll.MaxY <= 0 {
-		t.Fatalf("the conversation does not scroll: %+v", a.agentScroll)
+	if a.chat.state.scroll.MaxY <= 0 {
+		t.Fatalf("the conversation does not scroll: %+v", a.chat.state.scroll)
 	}
 }
 
@@ -56,21 +56,21 @@ func TestTheConversationGoesBackToItsEnd(t *testing.T) {
 	a.rightSection = "agent"
 	a.ensureChats()
 	a.chatActive().draft = false
-	a.agentStatus = "已连接"
+	a.chat.state.status = "已连接"
 	for i := 0; i < 60; i++ {
-		a.agentLines = append(a.agentLines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})
+		a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "agent", Text: strings.Repeat("长消息 ", 20)})
 	}
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	tt.Frame()
 	// At the end, the button is not there.
-	a.agentScroll.Y = math.MaxFloat32
+	a.chat.state.scroll.Y = math.MaxFloat32
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("回到底部"); ok {
 		t.Fatal("the button shows at the end of the conversation")
 	}
-	a.agentScroll.Y = 0
+	a.chat.state.scroll.Y = 0
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("回到底部"); !ok {
@@ -80,12 +80,12 @@ func TestTheConversationGoesBackToItsEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The glide to the end moves the scroll over the frames that follow.
-	for i := 0; i < 30 && a.agentScroll.Y < a.agentScroll.MaxY/2; i++ {
+	for i := 0; i < 30 && a.chat.state.scroll.Y < a.chat.state.scroll.MaxY/2; i++ {
 		tt.Advance(100 * time.Millisecond)
 		tt.Frame()
 	}
-	if a.agentScroll.Y < a.agentScroll.MaxY/2 {
-		t.Fatalf("the conversation did not go back: %v of %v", a.agentScroll.Y, a.agentScroll.MaxY)
+	if a.chat.state.scroll.Y < a.chat.state.scroll.MaxY/2 {
+		t.Fatalf("the conversation did not go back: %v of %v", a.chat.state.scroll.Y, a.chat.state.scroll.MaxY)
 	}
 }
 
@@ -97,14 +97,14 @@ func TestTheComposerSwitchesItsButton(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
-	a.agentStatus = "已连接"
-	a.agentInput = "问一句"
+	a.chat.state.status = "已连接"
+	a.chat.state.input = "问一句"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if _, ok := tt.Find("发送"); !ok {
 		t.Fatalf("the send is not drawn: %v", tt.Texts())
 	}
-	a.agentBusy = true
+	a.chat.state.busy = true
 	tt.Frame()
 	if _, ok := tt.Find("停止"); !ok {
 		t.Fatalf("the stop is not drawn while a turn runs: %v", tt.Texts())
@@ -112,7 +112,7 @@ func TestTheComposerSwitchesItsButton(t *testing.T) {
 	if _, ok := tt.Find("发送"); ok {
 		t.Fatalf("the send is drawn while a turn runs: %v", tt.Texts())
 	}
-	a.agentBusy = false
+	a.chat.state.busy = false
 	tt.Frame()
 	if _, ok := tt.Find("发送"); !ok {
 		t.Fatalf("the send came not back: %v", tt.Texts())

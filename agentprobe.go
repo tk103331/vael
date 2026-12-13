@@ -59,7 +59,8 @@ func (a *app) probeAgent(name string) {
 		}
 		a.closeAgentProbe(name)
 	}
-	probe := &agentProbe{loading: true}
+	procCtx, procCancel := context.WithCancel(context.Background())
+	probe := &agentProbe{loading: true, cancel: procCancel}
 	a.agentProbes[name] = probe
 	if a.agentImportOpen && a.agentImportName == name {
 		a.importStarting, a.importLoading = true, true
@@ -73,7 +74,6 @@ func (a *app) probeAgent(name string) {
 	copy := *agent
 	connection := a.connection
 	go func() {
-		procCtx, procCancel := context.WithCancel(context.Background())
 		ctx, cancel := context.WithTimeout(procCtx, 25*time.Second)
 		defer cancel()
 		handler := func(message acpMessage) {}
@@ -90,7 +90,7 @@ func (a *app) probeAgent(name string) {
 		}
 		if err != nil {
 			procCancel()
-			a.update(func() { a.finishAgentProbe(name, probe, "", nil, nil, false, err) })
+			a.update(func() { a.finishAgentProbe(name, probe, err) })
 			return
 		}
 		var init acpInitialize
@@ -102,57 +102,36 @@ func (a *app) probeAgent(name string) {
 		if err != nil {
 			conn.close()
 			procCancel()
-			a.update(func() { a.finishAgentProbe(name, probe, "", nil, nil, false, err) })
+			a.update(func() { a.finishAgentProbe(name, probe, err) })
 			return
 		}
 		canList := init.canListSessions()
 		session, _, sessionErr := newAgentSession(ctx, conn, cwd, []any{})
-		if sessionErr != nil {
-			// The process still lists sessions; only the new-session
-			// choices are unknown.
-			a.update(func() {
-				if a.agentProbes[name] != probe {
-					conn.close()
-					procCancel()
-					return
-				}
-				probe.conn, probe.cancel, probe.canList = conn, procCancel, canList
-				a.finishAgentProbe(name, probe, init.AgentInfo.Version, nil, nil, canList, sessionErr)
-			})
-			return
-		}
-		if session.SessionID != "" && init.canCloseSessions() {
+		if sessionErr == nil && session.SessionID != "" && init.canCloseSessions() {
 			_ = conn.call(ctx, "session/close", map[string]any{"sessionId": session.SessionID}, nil)
 		}
+		// An Agent may support listing even when session/new failed.
 		a.update(func() {
 			if a.agentProbes[name] != probe {
 				conn.close()
-				procCancel()
 				return
 			}
-			probe.conn, probe.cancel = conn, procCancel
-			a.finishAgentProbe(name, probe, init.AgentInfo.Version, session.ConfigOptions,
-				session.Modes.AvailableModes, canList, nil)
-		})
+			probe.conn, probe.canList, probe.version = conn, canList, init.AgentInfo.Version
+			if sessionErr == nil {
+				probe.config, probe.modes = session.ConfigOptions, session.Modes.AvailableModes
+			}
+			a.finishAgentProbe(name, probe, sessionErr)
+		}, conn.close)
 	}()
 }
 
-func (a *app) finishAgentProbe(name string, probe *agentProbe, version string, config []acpConfigOption, modes []acpMode, canList bool, err error) {
-	if a.agentProbes[name] != probe || probe == nil {
-		if probe != nil && probe.conn != nil {
-			probe.conn.close()
-		}
+func (a *app) finishAgentProbe(name string, probe *agentProbe, err error) {
+	if a.agentProbes[name] != probe {
 		return
 	}
 	probe.loading = false
-	if version != "" {
-		probe.version = version
-	}
-	probe.config, probe.modes, probe.canList = config, modes, canList
 	if err != nil {
 		probe.err = err.Error()
-	} else {
-		probe.err = ""
 	}
 	a.attachImportProbe(name)
 }
@@ -189,6 +168,9 @@ func (a *app) closeAgentProbe(name string) {
 	probe := a.agentProbes[name]
 	if probe == nil {
 		return
+	}
+	if a.agentImportName == name {
+		a.stopImportAgent()
 	}
 	if probe.conn != nil {
 		probe.conn.close()

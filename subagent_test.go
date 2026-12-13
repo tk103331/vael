@@ -15,9 +15,9 @@ func TestTheAgentOpensAChildSession(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
 
-	a.agentInput = "subagent"
+	a.chat.state.input = "subagent"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && len(a.chatTabs) > 1 })
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && len(a.chatTabs) > 1 })
 
 	var child *chatTab
 	for _, tab := range a.chatTabs {
@@ -37,8 +37,8 @@ func TestTheAgentOpensAChildSession(t *testing.T) {
 
 	// The message the child sent to the parent shows in the conversation
 	// of the parent, with the way it went.
-	if !agentSays(a.agentLines, "relay", "← 子任务：子任务做完了") {
-		t.Fatalf("the message between the sessions: %+v", a.agentLines)
+	if !agentSays(a.chat.state.lines, "relay", "← 子任务：子任务做完了") {
+		t.Fatalf("the message between the sessions: %+v", a.chat.state.lines)
 	}
 
 	// The child session has no box of its own: the main agent drives it.
@@ -60,18 +60,20 @@ func TestTheAgentNoticesAndCompaction(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
 
-	a.agentInput = "notice"
+	a.chat.state.input = "notice"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && a.message != "" })
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && a.message != "" })
 	if !strings.Contains(a.message, "注意") || a.messageKind != "warning" {
 		t.Fatalf("the notice: %q %q", a.message, a.messageKind)
 	}
 
-	a.agentInput = "compact"
+	a.chat.state.input = "compact"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && agentSaysContains(a.agentLines, "note", "上下文已压缩") })
-	if !agentSaysContains(a.agentLines, "note", "留下了摘要") {
-		t.Fatalf("the compaction: %+v", a.agentLines)
+	pumpUntil(t, queue, func() bool {
+		return !a.chat.state.busy && agentSaysContains(a.chat.state.lines, "note", "上下文已压缩")
+	})
+	if !agentSaysContains(a.chat.state.lines, "note", "留下了摘要") {
+		t.Fatalf("the compaction: %+v", a.chat.state.lines)
 	}
 }
 
@@ -90,13 +92,13 @@ func agentSaysContains(lines []agentLine, kind, words string) bool {
 func TestTheAgentKeepsItsPlan(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	a.agentInput = "plan"
+	a.chat.state.input = "plan"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && len(a.agentPlan) == 2 })
-	if a.agentPlan[1].Content != "改代码" || a.agentPlan[1].Status != "in_progress" {
-		t.Fatalf("the plan: %+v", a.agentPlan)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && len(a.chat.state.plan) == 2 })
+	if a.chat.state.plan[1].Content != "改代码" || a.chat.state.plan[1].Status != "in_progress" {
+		t.Fatalf("the plan: %+v", a.chat.state.plan)
 	}
-	if !a.agentPlanOpen {
+	if !a.chat.state.planOpen {
 		t.Fatal("the plan is closed")
 	}
 }

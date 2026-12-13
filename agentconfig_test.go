@@ -31,24 +31,24 @@ func startAgentHelper(t *testing.T) (*app, chan func()) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	return a, queue
 }
 
 func TestTheAgentSelectorsComeWithTheSession(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	if len(a.agentConfig) != 3 {
-		t.Fatalf("the options: %+v", a.agentConfig)
+	if len(a.chat.state.config) != 3 {
+		t.Fatalf("the options: %+v", a.chat.state.config)
 	}
-	model := configOf(a.agentConfig, "model")
+	model := configOf(a.chat.state.config, "model")
 	if model == nil || !model.IsModel() || model.CurrentName() != "Fast" {
 		t.Fatalf("the model: %+v", model)
 	}
-	if mode := configOf(a.agentConfig, "mode"); mode == nil || mode.Category != "mode" {
+	if mode := configOf(a.chat.state.config, "mode"); mode == nil || mode.Category != "mode" {
 		t.Fatalf("the mode: %+v", mode)
 	}
-	thinking := configOf(a.agentConfig, "thinking")
+	thinking := configOf(a.chat.state.config, "thinking")
 	if thinking == nil || !thinking.IsBoolean() || thinking.Bool() {
 		t.Fatalf("the switch: %+v", thinking)
 	}
@@ -56,15 +56,15 @@ func TestTheAgentSelectorsComeWithTheSession(t *testing.T) {
 	// whole list.
 	a.setAgentConfig(*model, "smart")
 	pumpUntil(t, queue, func() bool {
-		current := configOf(a.agentConfig, "model")
+		current := configOf(a.chat.state.config, "model")
 		return current != nil && current.CurrentName() == "Smart"
 	})
-	if got := configOf(a.agentConfig, "model"); got.Value() != "smart" {
+	if got := configOf(a.chat.state.config, "model"); got.Value() != "smart" {
 		t.Fatalf("the model is %+v", got)
 	}
 	a.setAgentConfig(*thinking, true)
 	pumpUntil(t, queue, func() bool {
-		current := configOf(a.agentConfig, "thinking")
+		current := configOf(a.chat.state.config, "thinking")
 		return current != nil && current.Bool()
 	})
 }
@@ -72,11 +72,11 @@ func TestTheAgentSelectorsComeWithTheSession(t *testing.T) {
 func TestTheAgentModeChanges(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	if a.agentModeID != "ask" || len(a.agentModes) != 2 {
-		t.Fatalf("the modes: %q %+v", a.agentModeID, a.agentModes)
+	if a.chat.state.modeID != "ask" || len(a.chat.state.modes) != 2 {
+		t.Fatalf("the modes: %q %+v", a.chat.state.modeID, a.chat.state.modes)
 	}
 	a.setAgentMode("code")
-	pumpUntil(t, queue, func() bool { return a.agentModeID == "code" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.modeID == "code" })
 	if a.agentModeName() != "Code" {
 		t.Fatalf("the mode is %q", a.agentModeName())
 	}
@@ -93,7 +93,7 @@ func TestTheAgentComposerSendsWithEnter(t *testing.T) {
 	a.rightPanel = true
 	a.rightSection = "agent"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	defer a.stopAgent()
 
 	tt := ui.NewTester(a.view, 1280, 840)
@@ -114,12 +114,12 @@ func TestTheAgentComposerSendsWithEnter(t *testing.T) {
 	tt.Type("嗨")
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && agentSays(a.agentLines, "agent", "你好") })
-	if !agentSays(a.agentLines, "you", "嗨") {
-		t.Fatalf("the prompt was not sent: %+v", a.agentLines)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && agentSays(a.chat.state.lines, "agent", "你好") })
+	if !agentSays(a.chat.state.lines, "you", "嗨") {
+		t.Fatalf("the prompt was not sent: %+v", a.chat.state.lines)
 	}
-	if strings.TrimSpace(a.agentInput) != "" {
-		t.Fatalf("the composer kept %q", a.agentInput)
+	if strings.TrimSpace(a.chat.state.input) != "" {
+		t.Fatalf("the composer kept %q", a.chat.state.input)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestTheAgentModelChipChooses(t *testing.T) {
 	a.rightPanel = true
 	a.rightSection = "agent"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	defer a.stopAgent()
 
 	tt := ui.NewTester(a.view, 1280, 840)
@@ -149,7 +149,7 @@ func TestTheAgentModelChipChooses(t *testing.T) {
 	if err := tt.Click("选择 Smart"); err != nil {
 		t.Fatal(err)
 	}
-	pumpUntil(t, queue, func() bool { return configOf(a.agentConfig, "model").CurrentName() == "Smart" })
+	pumpUntil(t, queue, func() bool { return configOf(a.chat.state.config, "model").CurrentName() == "Smart" })
 	tt.Frame()
 	if _, ok := tt.Find("模型：Smart"); !ok {
 		t.Fatalf("the chip did not change: %v", tt.Texts())
@@ -197,11 +197,11 @@ func TestALongModelListFilters(t *testing.T) {
 		}
 		choices = append(choices, acpConfigChoice{Value: name, Name: name})
 	}
-	a.agentConfig = []acpConfigOption{{
+	a.chat.state.config = []acpConfigOption{{
 		ID: "model", Name: "Model", Type: "select",
 		CurrentValue: json.RawMessage(`"model-a"`), Options: choices,
 	}}
-	a.agentOptionOpen = "model"
+	a.chat.state.optionOpen = "model"
 	a.agentConfigQuery = "needle"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
@@ -229,15 +229,15 @@ func TestAnAgentThatRejectsMCPStartsWithoutIt(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	found := false
-	for _, line := range a.agentLines {
+	for _, line := range a.chat.state.lines {
 		if strings.Contains(line.Text, "不接受编辑器的 MCP 工具") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("the fallback is not said: %+v", a.agentLines)
+		t.Fatalf("the fallback is not said: %+v", a.chat.state.lines)
 	}
 }
 
@@ -254,19 +254,19 @@ func TestAFailedStartIsNotRetriedByChoosingTheTab(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "连接失败" && !a.agentStarting })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "连接失败" && !a.chat.rt.starting })
 	starts := 0
-	for _, line := range a.agentLines {
+	for _, line := range a.chat.state.lines {
 		if strings.HasPrefix(line.Text, "启动 Helper") {
 			starts++
 		}
 	}
 	a.ensureChatAgent(a.chatActive())
-	if a.agentStarting || a.agentConn != nil {
+	if a.chat.rt.starting || a.chat.rt.conn != nil {
 		t.Fatal("choosing the tab started the failed Agent again")
 	}
 	after := 0
-	for _, line := range a.agentLines {
+	for _, line := range a.chat.state.lines {
 		if strings.HasPrefix(line.Text, "启动 Helper") {
 			after++
 		}
@@ -289,14 +289,14 @@ func TestAnAgentThatRejectsTheTypeFieldChangesItsModel(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
-	model := configOf(a.agentConfig, "model")
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
+	model := configOf(a.chat.state.config, "model")
 	if model == nil {
-		t.Fatalf("the model selector is missing: %+v", a.agentConfig)
+		t.Fatalf("the model selector is missing: %+v", a.chat.state.config)
 	}
 	a.setAgentConfig(*model, "smart")
 	pumpUntil(t, queue, func() bool {
-		current := configOf(a.agentConfig, "model")
+		current := configOf(a.chat.state.config, "model")
 		return current != nil && current.CurrentName() == "Smart"
 	})
 }
@@ -352,8 +352,8 @@ func TestANewSessionStartsWithTheAgentDefaults(t *testing.T) {
 	agent.Defaults = map[string]any{"model": "smart"}
 	a.startAgent()
 	pumpUntil(t, queue, func() bool {
-		model := configOf(a.agentConfig, "model")
-		return a.agentStatus == "已连接" && model != nil && model.CurrentName() == "Smart"
+		model := configOf(a.chat.state.config, "model")
+		return a.chat.state.status == "已连接" && model != nil && model.CurrentName() == "Smart"
 	})
 }
 
@@ -365,7 +365,7 @@ func TestTheAgentPanelDrawsThoughtsToolsAndCode(t *testing.T) {
 	a.rightSection = "agent"
 	a.ensureChats()
 	a.chatActive().draft = false
-	a.agentLines = []agentLine{
+	a.chat.state.lines = []agentLine{
 		{Kind: "thought", Text: "先看看文件。\n再决定怎么改。", Collapsed: true},
 		{Kind: "tool", Text: "读取 main.go", ToolKind: "read", State: "completed", Detail: "main.go: 3 行"},
 		{Kind: "agent", Text: "改好了：\n```go\nfunc main() {}\n```\n可以跑一下。"},
@@ -390,7 +390,7 @@ func TestTheAgentPanelDrawsThoughtsToolsAndCode(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Frame()
-	if a.agentLines[0].Collapsed {
+	if a.chat.state.lines[0].Collapsed {
 		t.Fatal("the thought remained collapsed")
 	}
 	if _, ok := tt.Find("先看看文件。 再决定怎么改。"); !ok {
@@ -425,7 +425,7 @@ func TestThePermissionShowsWhatItAsks(t *testing.T) {
 	a.rightSection = "agent"
 	a.ensureChats()
 	a.chatActive().draft = false
-	a.agentPending = []acpPending{{id: 7, ask: ask}}
+	a.chat.state.pending = []acpPending{{id: 7, ask: ask}}
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	for _, text := range []string{"Agent 请求允许：运行 go test", "go test ./...", "允许一次", "总是允许", "拒绝"} {
@@ -436,11 +436,11 @@ func TestThePermissionShowsWhatItAsks(t *testing.T) {
 	if err := tt.Click("拒绝"); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.agentPending) != 0 {
-		t.Fatalf("the request still waits: %+v", a.agentPending)
+	if len(a.chat.state.pending) != 0 {
+		t.Fatalf("the request still waits: %+v", a.chat.state.pending)
 	}
-	if !agentSays(a.agentLines, "note", "已拒绝：运行 go test") {
-		t.Fatalf("lines: %+v", a.agentLines)
+	if !agentSays(a.chat.state.lines, "note", "已拒绝：运行 go test") {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
 }
 
@@ -486,7 +486,7 @@ func TestTheAgentConfigBarPutsTheModelFirstAndShowsThinkingOnce(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
-	a.agentConfig = []acpConfigOption{
+	a.chat.state.config = []acpConfigOption{
 		{ID: "mode", Name: "模式", Category: "mode", Type: "select",
 			CurrentValue: json.RawMessage(`"code"`),
 			Options:      []acpConfigChoice{{Value: "ask", Name: "Ask"}, {Value: "code", Name: "Code"}}},
@@ -498,8 +498,8 @@ func TestTheAgentConfigBarPutsTheModelFirstAndShowsThinkingOnce(t *testing.T) {
 			Options:      []acpConfigChoice{{Value: "gpt", Name: "magpie/GPT-6.1-Sol"}}},
 	}
 	// An agent that names its modes too, as the one of the report did.
-	a.agentModes = []acpMode{{ID: "m", Name: "Thinking: medium"}}
-	a.agentModeID = "m"
+	a.chat.state.modes = []acpMode{{ID: "m", Name: "Thinking: medium"}}
+	a.chat.state.modeID = "m"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	texts := strings.Join(tt.Texts(), "\n")
@@ -543,8 +543,8 @@ func TestALegacyModeIsShownWithoutConfigOptions(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
-	a.agentModes = []acpMode{{ID: "ask", Name: "Ask"}, {ID: "code", Name: "Code"}}
-	a.agentModeID = "code"
+	a.chat.state.modes = []acpMode{{ID: "ask", Name: "Ask"}, {ID: "code", Name: "Code"}}
+	a.chat.state.modeID = "code"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if _, ok := tt.Find("模式：Code"); !ok {
@@ -576,7 +576,7 @@ func TestTheAgentContentIsAllHis(t *testing.T) {
 	a.root = t.TempDir()
 	a.rightPanel = true
 	a.rightSection = "agent"
-	a.agentLines = []agentLine{
+	a.chat.state.lines = []agentLine{
 		{Kind: "you", Text: "嗨"},
 		{Kind: "thought", Text: "写点什么。", Collapsed: true},
 		{Kind: "tool", Text: "读取 main.go", ToolKind: "read", State: "completed", Detail: "main.go"},
@@ -625,17 +625,17 @@ func TestAConversationStartsItsOwnAgentWhenThePanelChoosesAnother(t *testing.T) 
 	tab := a.chatActive()
 	tab.agent = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	a.stopAgent()
 	a.agentChosen = "Other"
 	a.sendAgentText("继续")
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
-	if a.agentActiveName != "Helper" || a.agentChosen != "Helper" {
-		t.Fatalf("the conversation ran %q, the panel's choice %q", a.agentActiveName, a.agentChosen)
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
+	if a.chat.rt.activeName != "Helper" || a.agentChosen != "Helper" {
+		t.Fatalf("the conversation ran %q, the panel's choice %q", a.chat.rt.activeName, a.agentChosen)
 	}
-	for _, line := range a.agentLines {
+	for _, line := range a.chat.state.lines {
 		if strings.Contains(line.Text, "启动 Other") {
-			t.Fatalf("the panel's agent started in the conversation: %+v", a.agentLines)
+			t.Fatalf("the panel's agent started in the conversation: %+v", a.chat.state.lines)
 		}
 	}
 }
@@ -651,7 +651,7 @@ func TestEachConversationRunsItsOwnAgent(t *testing.T) {
 		t.Fatal("the first conversation has no agent")
 	}
 	a.chatNew()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 	second := a.chatActive()
 	if second == first || second.rt.conn == nil {
 		t.Fatal("the second conversation did not start its own agent")
@@ -660,7 +660,7 @@ func TestEachConversationRunsItsOwnAgent(t *testing.T) {
 		t.Fatal("the two conversations share one ACP instance")
 	}
 	a.chatSelect(a.chatIndexOf(first))
-	if a.agentConn != first.rt.conn || a.agentStatus != "已连接" {
+	if a.chat.rt.conn != first.rt.conn || a.chat.state.status != "已连接" {
 		t.Fatal("choosing the first conversation did not keep its agent")
 	}
 	if first.rt.conn == nil || second.rt.conn == nil {
@@ -692,7 +692,7 @@ func TestANewConversationKeepsTheComposerUntilTheUserWrites(t *testing.T) {
 	tt.Type("你好")
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && agentSays(a.agentLines, "agent", "你好") })
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && agentSays(a.chat.state.lines, "agent", "你好") })
 	tt.Frame()
 	if _, ok := tt.Find("开始新对话"); ok {
 		t.Fatalf("the stream did not take the place of the composer: %v", tt.Texts())
@@ -712,12 +712,12 @@ func TestWritingWhileTheAgentStartsIsSentWhenItIsReady(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.ensureChats()
-	a.agentInput = "启动时写下的话"
+	a.chat.state.input = "启动时写下的话"
 	a.sendToAgent()
-	if len(a.chatActive().outbox) != 1 || strings.TrimSpace(a.agentInput) != "" {
-		t.Fatalf("the message did not wait for the session: %+v %q", a.chatActive().outbox, a.agentInput)
+	if len(a.chatActive().outbox) != 1 || strings.TrimSpace(a.chat.state.input) != "" {
+		t.Fatalf("the message did not wait for the session: %+v %q", a.chatActive().outbox, a.chat.state.input)
 	}
-	pumpUntil(t, queue, func() bool { return agentSays(a.agentLines, "you", "启动时写下的话") })
+	pumpUntil(t, queue, func() bool { return agentSays(a.chat.state.lines, "you", "启动时写下的话") })
 	if len(a.chatActive().outbox) != 0 {
 		t.Fatalf("the message stayed in the outbox: %+v", a.chatActive().outbox)
 	}
@@ -736,10 +736,10 @@ func TestOpeningASessionStartsItsAgent(t *testing.T) {
 	a.agentChosen = "Helper"
 	tab := &chatTab{id: "chat-open", title: "打开即启动", agent: "Helper",
 		draft: true, state: blankChatState()}
-	a.chatTabs, a.chatSel = []*chatTab{tab}, 0
+	a.chatTabs, a.chat = []*chatTab{tab}, tab
 	a.openChatTab(tab)
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
-	if a.agentConn == nil {
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
+	if a.chat.rt.conn == nil {
 		t.Fatal("opening the session did not start its agent")
 	}
 }

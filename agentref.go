@@ -51,13 +51,13 @@ func (a *app) addAgentRef(ref agentRef) {
 	if ref.Kind == "" {
 		ref.Kind = "file"
 	}
-	for _, item := range a.agentRefs {
+	for _, item := range a.chat.state.refs {
 		if item.Kind == ref.Kind && item.Path == ref.Path && item.Line == ref.Line &&
 			item.Text == ref.Text && bytes.Equal(item.Data, ref.Data) {
 			return
 		}
 	}
-	a.agentRefs = append(a.agentRefs, ref)
+	a.chat.state.refs = append(a.chat.state.refs, ref)
 	a.rightPanel, a.rightSection = true, "agent"
 	a.message, a.messageKind = "已添加到对话", "success"
 }
@@ -181,31 +181,31 @@ func agentToken(text string, caret int) (kind byte, query string, start, end int
 // updateAgentToken follows the word at the caret, opening the candidates
 // for @ and / and closing them once the word is gone or dismissed.
 func (a *app) updateAgentToken() {
-	kind, query, start, end := agentToken(a.agentInput, a.agentCaret)
-	a.agentMentionKind, a.agentMentionQuery = kind, query
+	kind, query, start, end := agentToken(a.chat.state.input, a.chat.state.caret)
+	a.agentMentionKind, a.chat.state.mentionQuery = kind, query
 	a.agentTokenStart, a.agentTokenEnd = start, end
-	a.agentMentionDir = false
+	a.chat.state.mentionDir = false
 	if kind == 0 {
-		a.agentMentionOpen, a.agentMentionDismissed = false, ""
+		a.chat.state.mentionOpen, a.chat.state.dismissed = false, ""
 		return
 	}
-	a.agentMentionOpen = a.agentMentionDismissed != string(kind)+query
+	a.chat.state.mentionOpen = a.chat.state.dismissed != string(kind)+query
 }
 
 // insertAgentText replaces the word being typed and leaves the caret
 // after what was inserted.
 func (a *app) insertAgentText(start, end int, text string) {
-	runes := []rune(a.agentInput)
+	runes := []rune(a.chat.state.input)
 	if start < 0 || start > len(runes) {
 		start = len(runes)
 	}
 	if end < start || end > len(runes) {
 		end = len(runes)
 	}
-	a.agentInput = string(runes[:start]) + text + string(runes[end:])
-	a.agentCaretPending = start + utf8.RuneCountInString(text)
-	a.agentMentionDismissed = string(a.agentMentionKind) + a.agentMentionQuery
-	a.agentMentionOpen = false
+	a.chat.state.input = string(runes[:start]) + text + string(runes[end:])
+	a.chat.state.caretPending = start + utf8.RuneCountInString(text)
+	a.chat.state.dismissed = string(a.agentMentionKind) + a.chat.state.mentionQuery
+	a.chat.state.mentionOpen = false
 }
 
 type agentCandidate struct {
@@ -218,10 +218,10 @@ type agentCandidate struct {
 // what is typed. A folder gets a trailing slash so that it stays a
 // folder when it is inserted.
 func (a *app) agentCandidates() []agentCandidate {
-	query := strings.TrimSpace(a.agentMentionQuery)
+	query := strings.TrimSpace(a.chat.state.mentionQuery)
 	if a.agentMentionKind == '/' {
 		var out []agentCandidate
-		for _, command := range a.agentCommands {
+		for _, command := range a.chat.state.commands {
 			if !strings.Contains(strings.ToLower(command.Name+" "+command.Description), strings.ToLower(query)) {
 				continue
 			}
@@ -302,25 +302,25 @@ func (a *app) chooseAgentCandidate(candidate agentCandidate) {
 	a.insertAgentText(a.agentTokenStart, a.agentTokenEnd, candidate.insert)
 	if candidate.ref != nil {
 		ref := *candidate.ref
-		a.agentRefs = append(a.agentRefs, ref)
+		a.chat.state.refs = append(a.chat.state.refs, ref)
 	}
 	if candidate.command {
-		a.agentCommand = strings.TrimPrefix(candidate.insert, "/")
-		a.agentCommand = strings.TrimSpace(a.agentCommand)
+		a.chat.state.command = strings.TrimPrefix(candidate.insert, "/")
+		a.chat.state.command = strings.TrimSpace(a.chat.state.command)
 	}
 }
 
 // agentCompletion is the popup of candidates above the composer input. It
 // appears while a slash command or file reference is being typed.
 func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
-	if !a.agentMentionOpen {
+	if !a.chat.state.mentionOpen {
 		return
 	}
 	candidates := a.agentCandidates()
 	if len(candidates) == 0 {
 		return
 	}
-	queryKey := string(a.agentMentionKind) + a.agentMentionQuery
+	queryKey := string(a.agentMentionKind) + a.chat.state.mentionQuery
 	if queryKey != a.agentCompletionQuery {
 		a.agentCompletionQuery = queryKey
 		a.agentMentionSelected = 0
@@ -334,7 +334,7 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 	state.KeepAccent = true
 	state.Key = func(i int) any { return candidates[i].insert }
 	state.Label = func(i int) string { return candidates[i].label }
-	popup := ui.Popover(c, input, &a.agentMentionOpen, func() {
+	popup := ui.Popover(c, input, &a.chat.state.mentionOpen, func() {
 		ui.List(c, state, len(candidates), func(i int) {
 			candidate := candidates[i]
 			icon, color := fileIcon, p.muted
@@ -364,7 +364,7 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 	if popup.Valid() {
 		popup.AttachTo(input, ui.AnchorTopStart, ui.AnchorBottomStart)
 		if popup.Dismissed() {
-			a.agentMentionDismissed = string(a.agentMentionKind) + a.agentMentionQuery
+			a.chat.state.dismissed = string(a.agentMentionKind) + a.chat.state.mentionQuery
 		}
 	}
 }
@@ -372,11 +372,11 @@ func (a *app) agentCompletion(c *ui.Context, p palette, input ui.Element) {
 // agentRefChips are the files and the selected text riding with the next
 // message, each with a way to take it back.
 func (a *app) agentRefChips(c *ui.Context, p palette) {
-	if len(a.agentRefs) == 0 {
+	if len(a.chat.state.refs) == 0 {
 		return
 	}
 	ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-		for i, ref := range a.agentRefs {
+		for i, ref := range a.chat.state.refs {
 			ref, i := ref, i
 			chip := ui.Row(c).Height(22).Padding(0, 4, 0, 7).Gap(5).Radius(4).
 				Background(p.edge).AlignItems(ui.Center)
@@ -397,7 +397,7 @@ func (a *app) agentRefChips(c *ui.Context, p palette) {
 				}
 				ui.Text(c, ref.label()).FontSize(10).TextColor(p.text).MaxWidth(170).SingleLine().Ellipsis("…")
 				if smallIconButton(c, xIcon, "移除引用 "+ref.label(), p) {
-					a.agentRefs = append(a.agentRefs[:i], a.agentRefs[i+1:]...)
+					a.chat.state.refs = append(a.chat.state.refs[:i], a.chat.state.refs[i+1:]...)
 				}
 			})
 		}
@@ -408,16 +408,16 @@ func (a *app) agentRefChips(c *ui.Context, p palette) {
 // order they will go. A click takes one back to the box to edit it, the
 // arrow sends it at once, and the cross drops it.
 func (a *app) agentQueueChips(c *ui.Context, p palette) {
-	if len(a.agentQueue) == 0 {
+	if len(a.chat.state.queue) == 0 {
 		return
 	}
 	ui.Column(c).FillWidth().Gap(2).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "待发送 %d 条", len(a.agentQueue)).FontSize(9.5).TextColor(p.accent)
+			ui.Textf(c, "待发送 %d 条", len(a.chat.state.queue)).FontSize(9.5).TextColor(p.accent)
 			ui.Box(c).Grow(1)
 			ui.Text(c, "Agent 完成后依次发送").FontSize(9).TextColor(p.muted)
 		})
-		for i, item := range a.agentQueue {
+		for i, item := range a.chat.state.queue {
 			i, item := i, item
 			row := ui.Row(c).FillWidth().Height(24).Padding(0, 5).Gap(5).Radius(4).
 				Background(p.wash).AlignItems(ui.Center)
@@ -446,7 +446,7 @@ func (a *app) agentQueueChips(c *ui.Context, p palette) {
 					a.steerAgent(i)
 				}
 				if smallIconButton(c, xIcon, "移除待发送消息", p) {
-					a.agentQueue = append(a.agentQueue[:i], a.agentQueue[i+1:]...)
+					a.chat.state.queue = append(a.chat.state.queue[:i], a.chat.state.queue[i+1:]...)
 				}
 			})
 		}
@@ -460,7 +460,7 @@ var agentAtToken = regexp.MustCompile(`@([^\s@]+)`)
 // image block for each picture attached. Selected code goes in a text
 // block so an agent that only reads text still sees it.
 func (a *app) agentPromptBlocks(text string) []any {
-	return a.agentPromptBlocksWith(text, a.agentRefs)
+	return a.agentPromptBlocksWith(text, a.chat.state.refs)
 }
 
 // agentPromptBlocksWith is agentPromptBlocks for references that may not

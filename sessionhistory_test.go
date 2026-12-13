@@ -6,53 +6,78 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"vael/internal/core"
 	"vael/internal/workspace"
 )
+
+func TestHistoryReplayDoesNotCreateOrTouchSessions(t *testing.T) {
+	a, q := testDispatchApp(t)
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper}); err != nil {
+		t.Fatal(err)
+	}
+	info := acpSessionInfo{Agent: "Helper", SessionID: "history", Title: "existing", UpdatedAt: "2025-01-01T00:00:00Z"}
+	a.importAgentSession(info)
+	a.openHistorySession(info)
+	tab := a.chatActive()
+	a.openHistorySession(info)
+	if a.chatActive() != tab {
+		t.Fatal("reopening during startup duplicated the tab")
+	}
+	pumpUntil(t, q, func() bool { return tab.state.status == "已连接" && tab.rt.sessionsLoaded })
+	if !agentSays(tab.state.lines, "you", "旧问题") || !agentSays(tab.state.lines, "agent", "旧回答") {
+		t.Fatal("replay is incomplete")
+	}
+	if len(a.chats) != 1 || len(a.vaelSessions) != 1 || tab.updated != info.UpdatedAt || a.chatMetaOf(info.SessionID, info.Agent).UpdatedAt != info.UpdatedAt {
+		t.Fatalf("replay changed the session list or activity time: %+v", a.chats)
+	}
+}
 
 func TestTheAgentHistoryListsAndLoads(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	if !a.agentCanList || !a.agentCanLoad {
-		t.Fatalf("the capabilities: list=%v load=%v", a.agentCanList, a.agentCanLoad)
+	if !a.chat.rt.canList || !a.chat.rt.canLoad {
+		t.Fatalf("the capabilities: list=%v load=%v", a.chat.rt.canList, a.chat.rt.canLoad)
 	}
 	a.setChatMeta("session-old-123456789", workspace.Chat{CreatedByVael: true, Agent: "Helper"}, "Helper")
 	a.rightPanel = true
 	a.rightSection = "agent"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
-	pumpUntil(t, queue, func() bool { return len(a.agentSessions) > 0 })
+	pumpUntil(t, queue, func() bool { return a.chat.rt.sessionsLoaded })
 	tt.Frame()
 	if _, ok := tt.Find("实现会话列表"); !ok {
 		t.Fatalf("the history is not drawn: %v", tt.Texts())
 	}
-	if got := a.agentSessions[0].Title; got != "当前会话" {
-		t.Fatalf("the newest session is %q", got)
+	if got := a.vaelSessions[0].SessionID; got != "s1" {
+		t.Fatalf("newest session: %q", got)
 	}
-	if len(a.agentSessions) != 2 {
-		t.Fatalf("the list holds more than Vael's sessions: %+v", a.agentSessions)
+	if len(a.vaelSessions) != 2 {
+		t.Fatalf("the list holds more than Vael's sessions: %+v", a.vaelSessions)
 	}
-	for _, session := range a.agentSessions {
+	for _, session := range a.vaelSessions {
 		if session.SessionID == "session-no-title" {
-			t.Fatalf("a session Vael did not make is in the list: %+v", a.agentSessions)
+			t.Fatalf("a session Vael did not make is in the list: %+v", a.vaelSessions)
 		}
 	}
 	if err := tt.Click("实现会话列表"); err != nil {
 		t.Fatal(err)
 	}
 	pumpUntil(t, queue, func() bool {
-		return a.agentSession == "session-old-123456789" && agentSays(a.agentLines, "agent", "旧回答") && !a.agentLoading
+		return a.chat.state.session == "session-old-123456789" && agentSays(a.chat.state.lines, "agent", "旧回答") && !a.chat.state.loading
 	})
-	if !agentSays(a.agentLines, "you", "旧问题") {
-		t.Fatalf("the replay lost what the user said: %+v", a.agentLines)
+	if !agentSays(a.chat.state.lines, "you", "旧问题") {
+		t.Fatalf("the replay lost what the user said: %+v", a.chat.state.lines)
 	}
-	if a.agentLoading {
+	if a.chat.state.loading {
 		t.Fatal("the session is still loading")
 	}
-	if a.agentStatus != "已连接" {
-		t.Fatalf("the status: %q", a.agentStatus)
+	if a.chat.state.status != "已连接" {
+		t.Fatalf("the status: %q", a.chat.state.status)
 	}
-	if configOf(a.agentConfig, "model") == nil {
-		t.Fatalf("the loaded options: %+v", a.agentConfig)
+	if configOf(a.chat.state.config, "model") == nil {
+		t.Fatalf("the loaded options: %+v", a.chat.state.config)
 	}
 }
 
@@ -133,16 +158,11 @@ func TestDeletingASessionRemovesItFromTheList(t *testing.T) {
 		"Helper\x1fa": {ID: "chat-1", CreatedByVael: true, Agent: "Helper", SessionID: "a", Title: "会话一", UpdatedAt: now},
 		"Helper\x1fb": {ID: "chat-2", CreatedByVael: true, Agent: "Helper", SessionID: "b", Title: "会话二", UpdatedAt: now},
 	}
-	a.agentSessions = []acpSessionInfo{
-		{SessionID: "a", Agent: "Helper", Title: "会话一", UpdatedAt: now},
-		{SessionID: "b", Agent: "Helper", Title: "会话二", UpdatedAt: now},
-	}
 	a.prepareChatIDs()
 	tab := &chatTab{id: "chat-1", title: "会话一", agent: "Helper", state: blankChatState()}
 	tab.state.session = "a"
 	a.chatTabs = []*chatTab{tab}
-	a.chatSel = 0
-	a.chatActivate(0)
+	a.chatSelect(0)
 	a.deleteChat("a", "Helper", tab)
 	if _, ok := a.chats["Helper\x1fa"]; ok {
 		t.Fatalf("the record stayed: %+v", a.chats)
@@ -155,11 +175,7 @@ func TestDeletingASessionRemovesItFromTheList(t *testing.T) {
 			t.Fatalf("the deleted session stayed in the list: %+v", a.vaelSessions)
 		}
 	}
-	for _, session := range a.agentSessions {
-		if session.SessionID == "a" {
-			t.Fatalf("the deleted session stayed in the tab's history: %+v", a.agentSessions)
-		}
-	}
+
 }
 
 func TestImportingAgentSessionRecordsItsAgentAndID(t *testing.T) {
@@ -170,7 +186,7 @@ func TestImportingAgentSessionRecordsItsAgentAndID(t *testing.T) {
 	a.rightSection = "agent"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
-	pumpUntil(t, queue, func() bool { return len(a.agentAvailableSessions) > 0 })
+	pumpUntil(t, queue, func() bool { return a.chat.rt.sessionsLoaded })
 	tt.Frame()
 	if err := tt.Click("导入会话"); err != nil {
 		t.Fatal(err)
@@ -194,23 +210,29 @@ func TestImportingAgentSessionRecordsItsAgentAndID(t *testing.T) {
 	if meta.ID == "" {
 		t.Fatalf("the imported session has no Vael ID: %+v", meta)
 	}
-	if len(a.agentSessions) < 2 {
-		t.Fatalf("the imported session is missing from history: %+v", a.agentSessions)
+	if len(a.vaelSessions) < 2 {
+		t.Fatalf("the imported session is missing from history: %+v", a.vaelSessions)
 	}
 	found := false
-	for _, session := range a.agentSessions {
+	for _, session := range a.vaelSessions {
 		if session.SessionID == "session-old-123456789" && session.Agent == "Helper" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("the imported session is missing from history: %+v", a.agentSessions)
+		t.Fatalf("the imported session is missing from history: %+v", a.vaelSessions)
 	}
 
 	other := acpSessionInfo{SessionID: "session-old-123456789", Title: "另一个 Agent 的会话", Agent: "Other"}
-	a.setChatMeta(other.SessionID, workspace.Chat{CreatedByVael: true, Agent: "Other"}, other.Agent)
-	if sessions := a.vaelChatSessions([]acpSessionInfo{other}); len(sessions) != 1 {
-		t.Fatalf("the other Agent's imported session was lost: %+v", sessions)
+	a.importAgentSession(other)
+	agents := map[string]bool{}
+	for _, s := range a.vaelSessions {
+		if s.SessionID == other.SessionID {
+			agents[s.Agent] = true
+		}
+	}
+	if !agents["Helper"] || !agents["Other"] {
+		t.Fatalf("same-ID history: %+v", a.vaelSessions)
 	}
 	if got := a.chatMetaOf("session-old-123456789", "Other").Agent; got != "Other" {
 		t.Fatalf("session ID collided across Agents: %q", got)
@@ -304,7 +326,7 @@ func TestTheAgentPanelHasNoStopAgentButton(t *testing.T) {
 	defer a.stopAgent()
 	a.rightPanel = true
 	a.rightSection = "agent"
-	a.agentBusy = true
+	a.chat.state.busy = true
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()
 	if _, ok := tt.Find("取消本轮"); ok {
@@ -345,5 +367,36 @@ func TestASessionIsNamedInShort(t *testing.T) {
 	}
 	if got := sessionWhen(""); got != "" {
 		t.Fatalf("no date became %q", got)
+	}
+}
+
+func TestImportRecoversAfterProbeExit(t *testing.T) {
+	a, q := startAgentHelper(t)
+	a.agentImportOpen = true
+	a.openImportAgent()
+	a.agentImportOpen = false
+	pumpUntil(t, q, func() bool { return !a.agentProbes["Helper"].loading })
+	a.agentImportOpen = true
+	a.openImportAgent()
+	pumpUntil(t, q, func() bool { return len(a.importSessions) > 0 })
+	old := a.importConn
+	old.close()
+	a.loadImportSessions()
+	pumpUntil(t, q, func() bool { return !a.importLoading })
+	if a.importConn == nil || a.importConn == old || a.importConn.Closed() || len(a.importSessions) == 0 {
+		t.Fatalf("did not replace dead probe: %s", a.importErr)
+	}
+}
+
+func TestImportNeverReusesProcessAcrossEnvironments(t *testing.T) {
+	a, q := startAgentHelper(t)
+	a.agentImportOpen = true
+	a.openImportAgent()
+	pumpUntil(t, q, func() bool { return len(a.importSessions) > 0 })
+	old := a.importConn
+	// A local test backend stands in for a completed remote connection.
+	a.useProject(a.backend, &core.Connection{Kind: core.KindSSH, Target: "fixture", Root: a.root}, a.root)
+	if !old.Closed() || a.importConn != nil || len(a.agentProbes) != 0 || len(a.importSessions) != 0 {
+		t.Fatal("reused local import state in another environment")
 	}
 }

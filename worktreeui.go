@@ -718,7 +718,7 @@ func (a *app) removeWorktree(worktree workspace.Worktree) {
 		return
 	}
 	for _, tab := range a.chatTabs {
-		if filepath.Clean(tab.worktreePath) == filepath.Clean(worktree.Path) && tab.state.session == a.agentSession && a.agentConn != nil {
+		if filepath.Clean(tab.worktreePath) == filepath.Clean(worktree.Path) && tab.rt.conn != nil {
 			a.message, a.messageKind = "请先停止正在使用此 worktree 的 Agent，再移除。", "error"
 			return
 		}

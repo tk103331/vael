@@ -16,14 +16,14 @@ import (
 func TestTheComposerShowsTheQueueAndPictures(t *testing.T) {
 	a := newApp()
 	defer func() {
-		a.agentConn, a.agentSession = nil, ""
+		a.chat.rt.conn, a.chat.state.session = nil, ""
 		a.shutdown()
 	}()
 	a.root = t.TempDir()
 	a.rightPanel, a.rightSection = true, "agent"
-	a.agentConn, a.agentSession, a.agentStatus = &acpConn{}, "s1", "已连接"
-	a.agentBusy = true
-	a.agentQueue = []agentQueued{{Text: "排队的问题"}}
+	a.chat.rt.conn, a.chat.state.session, a.chat.state.status = &acpConn{}, "s1", "已连接"
+	a.chat.state.busy = true
+	a.chat.state.queue = []agentQueued{{Text: "排队的问题"}}
 
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 4, 3))); err != nil {
@@ -49,52 +49,52 @@ func TestMessagesWaitWhileTheAgentWorks(t *testing.T) {
 	defer a.shutdown()
 	// A connection that is there, and a turn that runs: nothing is sent,
 	// so no agent process is needed.
-	a.agentConn = &acpConn{}
-	a.agentSession = "s1"
-	a.agentBusy = true
+	a.chat.rt.conn = &acpConn{}
+	a.chat.state.session = "s1"
+	a.chat.state.busy = true
 
-	a.agentInput = "第二条"
+	a.chat.state.input = "第二条"
 	a.sendToAgent()
-	if len(a.agentQueue) != 1 || a.agentQueue[0].Text != "第二条" {
-		t.Fatalf("the queue: %+v", a.agentQueue)
+	if len(a.chat.state.queue) != 1 || a.chat.state.queue[0].Text != "第二条" {
+		t.Fatalf("the queue: %+v", a.chat.state.queue)
 	}
-	if a.agentInput != "" {
-		t.Fatalf("the box still holds %q", a.agentInput)
+	if a.chat.state.input != "" {
+		t.Fatalf("the box still holds %q", a.chat.state.input)
 	}
-	if agentSays(a.agentLines, "you", "第二条") {
+	if agentSays(a.chat.state.lines, "you", "第二条") {
 		t.Fatal("a message of the queue was shown as sent")
 	}
 
-	a.agentInput = "第三条"
-	a.agentRefs = []agentRef{{Kind: "file", Path: "/p/main.go", Rel: "main.go"}}
+	a.chat.state.input = "第三条"
+	a.chat.state.refs = []agentRef{{Kind: "file", Path: "/p/main.go", Rel: "main.go"}}
 	a.sendToAgent()
-	if len(a.agentQueue) != 2 || len(a.agentQueue[1].Refs) != 1 {
-		t.Fatalf("the second message: %+v", a.agentQueue)
+	if len(a.chat.state.queue) != 2 || len(a.chat.state.queue[1].Refs) != 1 {
+		t.Fatalf("the second message: %+v", a.chat.state.queue)
 	}
-	if a.agentRefs != nil {
+	if a.chat.state.refs != nil {
 		t.Fatal("the references stayed in the box after queueing")
 	}
 
 	// A click takes the first message back, with its references.
 	a.editQueuedAgent(0)
-	if len(a.agentQueue) != 1 || a.agentQueue[0].Text != "第三条" {
-		t.Fatalf("the queue after editing: %+v", a.agentQueue)
+	if len(a.chat.state.queue) != 1 || a.chat.state.queue[0].Text != "第三条" {
+		t.Fatalf("the queue after editing: %+v", a.chat.state.queue)
 	}
-	if a.agentInput != "第二条" {
-		t.Fatalf("the box: %q", a.agentInput)
+	if a.chat.state.input != "第二条" {
+		t.Fatalf("the box: %q", a.chat.state.input)
 	}
 
 	// The queue of a conversation goes with its tab.
-	a.agentConn, a.agentSession, a.agentBusy = nil, "", false
+	a.chat.rt.conn, a.chat.state.session, a.chat.state.busy = nil, "", false
 	a.ensureChats()
-	a.chatSave()
+	a.chatSyncTitle()
 	a.chatNew()
-	if len(a.agentQueue) != 0 {
-		t.Fatalf("the new conversation inherited the queue: %+v", a.agentQueue)
+	if len(a.chat.state.queue) != 0 {
+		t.Fatalf("the new conversation inherited the queue: %+v", a.chat.state.queue)
 	}
 	a.chatSelect(0)
-	if len(a.agentQueue) != 1 || a.agentInput != "第二条" {
-		t.Fatalf("the old conversation lost its queue: %+v %q", a.agentQueue, a.agentInput)
+	if len(a.chat.state.queue) != 1 || a.chat.state.input != "第二条" {
+		t.Fatalf("the old conversation lost its queue: %+v %q", a.chat.state.queue, a.chat.state.input)
 	}
 }
 
@@ -103,14 +103,14 @@ func TestMessagesWaitWhileTheAgentWorks(t *testing.T) {
 func TestTheQueueGoesWhenTheTurnEnds(t *testing.T) {
 	a, queue := startAgentHelper(t)
 	defer a.stopAgent()
-	a.agentQueue = []agentQueued{{Text: "排队的问题"}}
+	a.chat.state.queue = []agentQueued{{Text: "排队的问题"}}
 	a.flushAgentQueue()
 	pumpUntil(t, queue, func() bool {
-		return !a.agentBusy && agentSays(a.agentLines, "you", "排队的问题") &&
-			agentSays(a.agentLines, "agent", "你好")
+		return !a.chat.state.busy && agentSays(a.chat.state.lines, "you", "排队的问题") &&
+			agentSays(a.chat.state.lines, "agent", "你好")
 	})
-	if len(a.agentQueue) != 0 {
-		t.Fatalf("the queue: %+v", a.agentQueue)
+	if len(a.chat.state.queue) != 0 {
+		t.Fatalf("the queue: %+v", a.chat.state.queue)
 	}
 }
 
@@ -126,10 +126,10 @@ func TestAPictureTravelsWithThePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.addAgentImage(data.Bytes(), "shot.png")
-	if len(a.agentRefs) != 1 {
-		t.Fatalf("the references: %+v", a.agentRefs)
+	if len(a.chat.state.refs) != 1 {
+		t.Fatalf("the references: %+v", a.chat.state.refs)
 	}
-	ref := a.agentRefs[0]
+	ref := a.chat.state.refs[0]
 	if ref.Kind != "image" || ref.Mime != "image/png" || ref.Src == nil {
 		t.Fatalf("the picture: %+v", ref)
 	}
@@ -151,14 +151,14 @@ func TestAPictureTravelsWithThePrompt(t *testing.T) {
 	}
 
 	// A picture on its own needs no words, and gets no empty text block.
-	alone := a.agentPromptBlocksWith("", a.agentRefs)
+	alone := a.agentPromptBlocksWith("", a.chat.state.refs)
 	if len(alone) != 1 || alone[0].(map[string]any)["type"] != "image" {
 		t.Fatalf("a picture alone: %+v", alone)
 	}
 
 	// The same picture is not attached twice.
 	a.addAgentImage(data.Bytes(), "shot.png")
-	if len(a.agentRefs) != 1 {
-		t.Fatalf("the picture was duplicated: %+v", a.agentRefs)
+	if len(a.chat.state.refs) != 1 {
+		t.Fatalf("the picture was duplicated: %+v", a.chat.state.refs)
 	}
 }

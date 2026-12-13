@@ -8,38 +8,7 @@ import (
 	"vael/internal/workspace"
 )
 
-// The agent panel keeps its conversations as tabs of its own. Past
-// sessions come from the agent's session/list and open in a tab when
-// chosen; the history list groups them by how long ago they were written.
-
-// chatPeriods are the groups of the history list, newest first.
-var chatPeriods = []string{"今天", "昨天", "最近 7 天", "最近 30 天", "更早"}
-
-// chatPeriod is the group a time belongs to.
-func chatPeriod(when string, now time.Time) string {
-	at, err := time.Parse(time.RFC3339, when)
-	if err != nil {
-		return "更早"
-	}
-	at, now = at.In(now.Location()), now.In(now.Location())
-	day := func(t time.Time) time.Time {
-		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
-	}
-	switch days := int(day(now).Sub(day(at)).Hours() / 24); {
-	case days <= 0:
-		return "今天"
-	case days == 1:
-		return "昨天"
-	case days < 7:
-		return "最近 7 天"
-	case days < 30:
-		return "最近 30 天"
-	}
-	return "更早"
-}
-
-// chatMetaOf is what the editor remembers of a session; a session it has
-// not seen again gives the zero value.
+// ACP IDs are scoped to the Agent that issued them.
 func chatMetaKey(agent, session string) string { return agent + "\x1f" + session }
 
 func (a *app) chatMetaOf(session string, agent ...string) workspace.Chat {
@@ -77,7 +46,11 @@ func (a *app) setChatMeta(session string, meta workspace.Chat, agent ...string) 
 	meta.Agent, meta.SessionID = name, session
 	key := chatMetaKey(name, session)
 	if meta.CreatedByVael && meta.ID == "" {
-		meta.ID = a.chatIDForSession(session)
+		if tab := a.chatForSession(name, session); tab != nil {
+			meta.ID = tab.id
+		} else {
+			meta.ID = a.nextChatID()
+		}
 	}
 	if a.chats == nil {
 		a.chats = workspace.Chats{}
@@ -149,7 +122,7 @@ func (a *app) reindexVaelSessions(fresh []acpSessionInfo) {
 		}
 		agent := session.Agent
 		if agent == "" {
-			agent = a.agentActiveName
+			agent = a.chat.rt.activeName
 		}
 		if agent == "" {
 			agent = a.chosenAgentName()
@@ -218,20 +191,6 @@ func chatIDNumber(id string) (int, bool) {
 	return number, true
 }
 
-// chatIDForSession is the Vael ID of a session: the ID of the tab that
-// holds it, when it is open, or a new one for a session the list keeps.
-func (a *app) chatIDForSession(session string) string {
-	for _, tab := range a.chatTabs {
-		if tab.state.session == session {
-			return tab.id
-		}
-		if tab.rt.pendingHistory != nil && tab.rt.pendingHistory.SessionID == session {
-			return tab.id
-		}
-	}
-	return a.nextChatID()
-}
-
 // markChatCreated records that Vael created this ACP session, which
 // configured Agent owns it, and the ID Vael gave the conversation.
 func (a *app) markChatCreated(session, agent string) {
@@ -269,9 +228,6 @@ func (a *app) markChatActivity(tab *chatTab) {
 	now := time.Now().Format(time.RFC3339)
 	tab.updated = now
 	session := tab.state.session
-	if a.chatActive() == tab && a.agentSession != "" {
-		session = a.agentSession
-	}
 	if session == "" {
 		return
 	}
@@ -310,18 +266,8 @@ func (a *app) deleteChat(session, agent string, open *chatTab) {
 		if i := a.chatIndexOf(open); i >= 0 {
 			a.chatClose(i)
 		}
-	} else if session != "" {
-		for i, tab := range a.chatTabs {
-			current := tab.state.session
-			if i == a.chatSel && a.agentSession != "" {
-				current = a.agentSession
-			}
-			if current == session ||
-				(tab.rt.pendingHistory != nil && tab.rt.pendingHistory.SessionID == session) {
-				a.chatClose(i)
-				break
-			}
-		}
+	} else if tab := a.chatForSession(agent, session); tab != nil {
+		a.chatClose(a.chatIndexOf(tab))
 	}
 	if session == "" {
 		return
@@ -330,20 +276,12 @@ func (a *app) deleteChat(session, agent string, open *chatTab) {
 		agent = a.chosenAgentName()
 	}
 	for key, meta := range a.chats {
-		if key == session ||
+		if (key == session && (meta.Agent == "" || meta.Agent == agent)) ||
 			(meta.SessionID == session && (meta.Agent == "" || meta.Agent == agent)) {
 			delete(a.chats, key)
 		}
 	}
 	delete(a.chats, chatMetaKey(agent, session))
-	kept := a.agentSessions[:0]
-	for _, keptSession := range a.agentSessions {
-		if keptSession.SessionID == session && (keptSession.Agent == agent || keptSession.Agent == "") {
-			continue
-		}
-		kept = append(kept, keptSession)
-	}
-	a.agentSessions = kept
 	if a.chatsPath != "" {
 		a.report(workspace.SaveChats(a.chatsPath, a.chats))
 	}
@@ -375,7 +313,6 @@ func (a *app) toggleChatPin(session string, agent ...string) {
 // sortChatTabs puts the pinned conversations first, as the history does,
 // and keeps the chosen tab chosen.
 func (a *app) sortChatTabs() {
-	active := a.chatActive()
 	var pinned, rest []*chatTab
 	for _, tab := range a.chatTabs {
 		if a.chatMetaOf(tab.state.session, tab.agent).Pinned {
@@ -385,27 +322,21 @@ func (a *app) sortChatTabs() {
 		}
 	}
 	a.chatTabs = append(pinned, rest...)
-	if i := a.chatIndexOf(active); i >= 0 {
-		a.chatSel = i
-	}
 }
 
 // openHistorySession opens a past session in a new tab of the agent
 // panel, then loads it: the agent replays it over session/update.
 func (a *app) openHistorySession(session acpSessionInfo) {
 	a.ensureChats()
-	if a.agentConn != nil && a.agentActiveName == session.Agent && !a.agentCanLoad {
+	if a.chat.rt.conn != nil && a.chat.rt.activeName == session.Agent && !a.chat.rt.canLoad {
 		a.message = "这个 Agent 不支持加载历史会话。"
 		return
 	}
-	for _, tab := range a.chatTabs {
-		if tab.state.session == session.SessionID {
-			a.chatSelect(a.chatIndexOf(tab))
-			a.openChatTab(tab)
-			return
-		}
+	if tab := a.chatForSession(session.Agent, session.SessionID); tab != nil {
+		a.chatSelect(a.chatIndexOf(tab))
+		a.openChatTab(tab)
+		return
 	}
-	a.chatSave()
 	title := session.Title
 	titled := strings.TrimSpace(title) != ""
 	meta := a.chatMetaOf(session.SessionID, session.Agent)
@@ -437,34 +368,7 @@ func (a *app) openHistorySession(session acpSessionInfo) {
 		worktreeRoot: meta.WorktreeRoot, worktreeBase: meta.WorktreeBase, isolated: meta.WorktreePath != ""}
 	a.chatTabs = append(a.chatTabs, tab)
 	a.sortChatTabs()
-	a.chatActivate(a.chatIndexOf(tab))
+	a.chatSelect(a.chatIndexOf(tab))
 	a.rightPanel, a.rightSection = true, "agent"
 	a.openChatTab(tab)
-	if a.agentConn == nil || a.agentActiveName != agent {
-		a.agentPendingHistory = &session
-		a.agentChosen = agent
-		if a.agentConn != nil {
-			a.stopAgent()
-		}
-		a.startAgent()
-		return
-	}
-	a.loadAgentSession(session)
-}
-
-// vaelChatSessions keeps only sessions whose creation Vael recorded.
-func (a *app) vaelChatSessions(sessions []acpSessionInfo) []acpSessionInfo {
-	filtered := make([]acpSessionInfo, 0, len(sessions))
-	for _, session := range sessions {
-		if session.Agent == "" {
-			session.Agent = a.agentActiveName
-			if session.Agent == "" {
-				session.Agent = a.chosenAgentName()
-			}
-		}
-		if a.chatMetaOf(session.SessionID, session.Agent).CreatedByVael {
-			filtered = append(filtered, session)
-		}
-	}
-	return filtered
 }

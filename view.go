@@ -293,8 +293,8 @@ func (a *app) rightView(c *ui.Context, p palette) {
 				ui.Icon(c, agentIcon).Size(14, 14).TextColor(p.accent)
 				ui.Text(c, item.Title).FontSize(12).FontWeight(650).TextColor(p.text)
 				ui.Box(c).Grow(1)
-				if a.agentStatus != "" {
-					ui.Text(c, a.agentStatus).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
+				if a.chat.state.status != "" {
+					ui.Text(c, a.chat.state.status).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
 				}
 				a.agentImportButton(c, p)
 				a.agentNewChatButton(c, p)

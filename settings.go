@@ -984,9 +984,7 @@ func (a *app) saveAgentEdit() {
 	}
 	a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
 	a.saveAgents()
-	if oldName != name {
-		a.closeAgentProbe(oldName)
-	}
+	a.closeAgentProbe(oldName)
 	a.probeAgent(name)
 }
 

@@ -233,7 +233,7 @@ func TestClosingAChatCleansAnEmptyWorktree(t *testing.T) {
 	a.chatTabs = []*chatTab{{id: "chat-1", agent: "Helper", isolated: true,
 		worktreePath: path, worktreeBranch: branch, worktreeRoot: root, worktreeBase: base,
 		state: blankChatState()}}
-	a.chatSel = 0
+	a.chatSelect(0)
 	a.chatClose(0)
 	pumpUntil(t, queue, func() bool {
 		_, statErr := os.Stat(path)
@@ -270,7 +270,7 @@ func TestClosingAChatKeepsAWorktreeWithWork(t *testing.T) {
 	a.chatTabs = []*chatTab{{id: "chat-2", agent: "Helper", isolated: true,
 		worktreePath: path, worktreeBranch: branch, worktreeRoot: root, worktreeBase: base,
 		state: blankChatState()}}
-	a.chatSel = 0
+	a.chatSelect(0)
 	a.chatClose(0)
 	pumpUntil(t, queue, func() bool { return strings.Contains(a.message, "保留") })
 	if _, err := os.Stat(path); err != nil {

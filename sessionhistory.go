@@ -40,18 +40,14 @@ func (a *app) agentImportButton(c *ui.Context, p palette) {
 // openImportAgent chooses the agent of the import list: the one of the
 // conversation showing, or the one the settings chose.
 func (a *app) openImportAgent() {
-	if a.agentImportName == "" {
-		a.agentImportName = a.agentActiveName
+	if a.agentByName(a.agentImportName) == nil {
+		a.agentImportName = a.chat.rt.activeName
+		if a.agentByName(a.agentImportName) == nil {
+			a.agentImportName = a.chosenAgentName()
+		}
 	}
-	if a.agentImportName == "" {
-		a.agentImportName = a.chosenAgentName()
-	}
-	if a.agents.Chosen(a.agentImportName) == nil {
-		return
-	}
-	// A failed start is shown as it is; only choosing the agent or
-	// refreshing starts it again.
-	if a.importConn == nil && !a.importStarting && a.importErr == "" {
+	// A failed start waits for an explicit refresh, not every menu opening.
+	if a.importErr == "" {
 		a.startImportAgent(a.agentImportName)
 	}
 }
@@ -60,34 +56,33 @@ func (a *app) openImportAgent() {
 // instance of its own, so the import never touches a conversation.
 func (a *app) chooseImportAgent(name string) {
 	a.agentImportAgentMenu = false
-	if name == "" || (name == a.agentImportName && (a.importConn != nil || a.importStarting)) {
-		return
-	}
-	a.importQuery = ""
 	a.startImportAgent(name)
 }
 
-// startImportAgent starts an agent only to ask it for its sessions; the
-// conversations of the tabs keep their own ACP instances.
+// Only a live probe can be reused. Opening the menu while it was probing
+// may be the first chance to attach the completed process.
 func (a *app) startImportAgent(name string) {
-	if name == "" || a.agents.Chosen(name) == nil {
+	if a.agentByName(name) == nil {
 		return
 	}
-	if name == a.agentImportName && (a.importConn != nil || a.importStarting) {
-		return
+	probe := a.agentProbes[name]
+	if name == a.agentImportName && probe != nil {
+		if a.importConn != nil && a.importConn == probe.conn && !a.importConn.Closed() {
+			return
+		}
+		if a.importStarting && probe.loading {
+			return
+		}
 	}
 	a.stopImportAgent()
 	a.agentImportName = name
 	a.importQuery = ""
-	probe := a.agentProbes[name]
-	if probe != nil && probe.conn != nil && !probe.loading {
+	if probe != nil && probe.conn != nil && !probe.conn.Closed() {
 		a.attachImportProbe(name)
 		return
 	}
 	a.importStarting, a.importLoading = true, true
-	if probe == nil || (!probe.loading && probe.conn == nil) {
-		a.probeAgent(name)
-	}
+	a.probeAgent(name)
 }
 
 // stopImportAgent lets go of the import list; the ACP process itself
@@ -104,7 +99,7 @@ func (a *app) stopImportAgent() {
 
 // loadImportSessions asks the import agent for its sessions again.
 func (a *app) loadImportSessions() {
-	if a.importConn == nil {
+	if a.importConn == nil || a.importConn.Closed() {
 		if !a.importStarting && a.agentImportName != "" {
 			a.startImportAgent(a.agentImportName)
 		}
@@ -116,31 +111,40 @@ func (a *app) loadImportSessions() {
 	a.loadImportSessionsWith(a.importConn, a.importRun, a.root)
 }
 
+// listSessions reads all pages under one deadline. The caller owns the
+// connection and decides whether the result is still current.
+func (conn *acpConn) listSessions(cwd, agent string) ([]acpSessionInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var sessions []acpSessionInfo
+	cursor := ""
+	for page := 0; page < 1000; page++ {
+		params := map[string]any{"cwd": cwd}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var list acpSessionList
+		if err := conn.call(ctx, "session/list", params, &list); err != nil {
+			return nil, err
+		}
+		for i := range list.Sessions {
+			list.Sessions[i].Agent = agent
+		}
+		sessions = append(sessions, list.Sessions...)
+		if list.Next == "" || list.Next == cursor {
+			break
+		}
+		cursor = list.Next
+	}
+	return sessions, nil
+}
+
 func (a *app) loadImportSessionsWith(conn *acpConn, run int, cwd string) {
 	a.importLoading = true
 	a.importErr = ""
 	agent := a.agentImportName
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var sessions []acpSessionInfo
-		cursor := ""
-		var err error
-		for page := 0; page < 1000; page++ {
-			params := map[string]any{"cwd": cwd}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			var list acpSessionList
-			if err = conn.call(ctx, "session/list", params, &list); err != nil {
-				break
-			}
-			sessions = append(sessions, list.Sessions...)
-			if list.Next == "" || list.Next == cursor {
-				break
-			}
-			cursor = list.Next
-		}
+		sessions, err := conn.listSessions(cwd, agent)
 		a.update(func() {
 			if run != a.importRun {
 				return
@@ -149,11 +153,6 @@ func (a *app) loadImportSessionsWith(conn *acpConn, run int, cwd string) {
 			if err != nil {
 				a.importErr = "读取失败：" + err.Error()
 				return
-			}
-			for i := range sessions {
-				if sessions[i].Agent == "" {
-					sessions[i].Agent = agent
-				}
 			}
 			a.importSessions = sessions
 		})
@@ -300,7 +299,7 @@ func (a *app) importAgentSession(session acpSessionInfo) {
 		agent = a.agentImportName
 	}
 	if agent == "" {
-		agent = a.agentActiveName
+		agent = a.chat.rt.activeName
 	}
 	meta := a.chatMetaOf(session.SessionID, agent)
 	meta.Agent = agent
@@ -317,8 +316,6 @@ func (a *app) importAgentSession(session acpSessionInfo) {
 	// The list shows every conversation Vael made or imported, whichever
 	// agent it belongs to; the metadata holds the ones the current ACP
 	// instance does not list.
-	a.agentSessions = a.managedChatSessions(a.agentAvailableSessions)
-	sortSessions(a.agentSessions)
 	a.reindexVaelSessions(nil)
 }
 
@@ -335,167 +332,77 @@ func sortSessions(sessions []acpSessionInfo) {
 
 // loadAgentSessions asks the agent for the sessions of this project.
 func (a *app) loadAgentSessions() {
-	if !a.agentCanList || a.agentConn == nil || a.agentHistoryLoading {
+	if !a.chat.rt.canList || a.chat.rt.conn == nil || a.chat.state.historyLoading {
 		return
 	}
 	tab := a.chatActive()
-	a.agentHistoryLoading = true
-	a.agentHistoryErr = ""
-	conn, run, cwd := a.agentConn, a.agentRun, a.root
-	agent := a.agentActiveName
+	a.chat.state.historyLoading = true
+	conn, run, cwd := a.chat.rt.conn, a.chat.rt.run, a.root
+	agent := a.chat.rt.activeName
 	if agent == "" {
 		agent = a.chosenAgentName()
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var sessions []acpSessionInfo
-		cursor := ""
-		var err error
-		for page := 0; page < 1000; page++ {
-			params := map[string]any{"cwd": cwd}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			var list acpSessionList
-			if err = conn.call(ctx, "session/list", params, &list); err != nil {
-				break
-			}
-			sessions = append(sessions, list.Sessions...)
-			if list.Next == "" || list.Next == cursor {
-				break
-			}
-			cursor = list.Next
-		}
+		sessions, err := conn.listSessions(cwd, agent)
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != a.chat.rt.run {
 					return
 				}
-				a.agentHistoryLoading = false
-				if err != nil {
-					a.agentHistoryErr = "读取失败：" + err.Error()
-					a.agentSessionsLoaded = true
-					return
+				a.chat.state.historyLoading = false
+				a.chat.rt.sessionsLoaded = true
+				// A failed background refresh leaves the persisted list intact.
+				if err == nil {
+					a.reindexVaelSessions(sessions)
 				}
-				a.agentSessionsLoaded = true
-				for i := range sessions {
-					sessions[i].Agent = agent
-				}
-				a.agentAvailableSessions = sessions
-				imported := a.managedChatSessions(sessions)
-				sortSessions(imported)
-				a.agentSessions = imported
-				a.reindexVaelSessions(sessions)
 			})
 		})
 	}()
 }
 
-// managedChatSessions combines Vael's persisted session index with fresh
-// details from the currently connected ACP Agent.
-func (a *app) managedChatSessions(sessions []acpSessionInfo) []acpSessionInfo {
-	byKey := make(map[string]acpSessionInfo, len(sessions)+len(a.chats))
-	for _, s := range sessions {
-		if s.Agent == "" {
-			s.Agent = a.agentActiveName
-		}
-		if a.chatMetaOf(s.SessionID, s.Agent).CreatedByVael {
-			byKey[chatMetaKey(s.Agent, s.SessionID)] = s
-		}
-	}
-	for key, meta := range a.chats {
-		if !meta.CreatedByVael {
-			continue
-		}
-		id := meta.SessionID
-		agent := meta.Agent
-		if i := strings.IndexByte(key, '\x1f'); i >= 0 {
-			if agent == "" {
-				agent = key[:i]
-			}
-			if id == "" {
-				id = key[i+1:]
-			}
-		}
-		if id == "" {
-			id = key
-		}
-		if agent == "" {
-			agent = a.chosenAgentName()
-		}
-		if agent == "" || id == "" {
-			continue
-		}
-		k := chatMetaKey(agent, id)
-		if _, ok := byKey[k]; !ok {
-			byKey[k] = acpSessionInfo{SessionID: id, Agent: agent, Title: meta.Title, UpdatedAt: meta.UpdatedAt}
-		}
-	}
-	result := make([]acpSessionInfo, 0, len(byKey))
-	for _, s := range byKey {
-		result = append(result, s)
-	}
-	return result
-}
-
-// loadAgentSession brings a previous session back: the agent replays its
-// conversation over session/update while it answers.
-func (a *app) loadAgentSession(session acpSessionInfo) {
-	a.loadAgentSessionKeeping(session, false)
-}
-
-// loadAgentSessionKeeping loads a session, keeping the lines the tab
-// already holds when keepLines says so, as the note of a fork does.
-func (a *app) loadAgentSessionKeeping(session acpSessionInfo, keepLines bool) {
-	if !a.agentCanLoad || a.agentConn == nil {
-		a.message = "这个 Agent 不支持加载历史会话。"
-		return
-	}
-	conn, run, cwd := a.agentConn, a.agentRun, a.root
-	a.ensureChats()
+// A history tab already knows its identity before its connection starts.
+// Replay into that same tab, preserving any note or early updates from a fork.
+func (a *app) loadAgentSession(cwd string) {
 	tab := a.chatActive()
-	a.chatSave()
-	a.agentLoading = true
-	if !keepLines {
-		a.agentLines = nil
-	}
-	a.agentStatus = "加载会话中…"
+	conn, run, id := tab.rt.conn, tab.rt.run, tab.state.session
+	tab.state.loading = true
+	tab.state.status = "加载会话中…"
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		var loaded acpSession
 		err := conn.call(ctx, "session/load", map[string]any{
-			"sessionId":  session.SessionID,
+			"sessionId":  id,
 			"cwd":        cwd,
 			"mcpServers": []any{},
 		}, &loaded)
 		a.update(func() {
 			a.chatWithTab(tab, func() {
-				if run != a.agentRun {
+				if run != tab.rt.run || conn != tab.rt.conn || id != tab.state.session {
 					return
 				}
-				a.agentLoading = false
+				tab.state.loading = false
 				if err != nil {
-					a.agentStatus = "加载失败"
-					a.agentLines = append(a.agentLines, agentLine{Kind: "error", Text: err.Error()})
+					a.stopAgent()
+					tab.state.session = id
+					tab.rt.failed = true
+					tab.state.status = "加载失败"
+					tab.state.lines = append(tab.state.lines, agentLine{Kind: "error", Text: err.Error()})
 					return
 				}
 				if loaded.SessionID != "" {
-					a.agentSession = loaded.SessionID
-				} else {
-					a.agentSession = session.SessionID
+					tab.state.session = loaded.SessionID
 				}
-				a.agentConfig = loaded.ConfigOptions
-				a.agentModes = loaded.Modes.AvailableModes
-				a.agentModeID = loaded.Modes.CurrentModeID
+				a.chat.state.config = loaded.ConfigOptions
+				a.chat.state.modes = loaded.Modes.AvailableModes
+				a.chat.state.modeID = loaded.Modes.CurrentModeID
 				if loaded.AvailableCommands != nil {
-					a.agentCommands = loaded.AvailableCommands
+					a.chat.state.commands = loaded.AvailableCommands
 				}
-				a.agentStatus = "已连接"
-				a.agentSessionsLoaded = false
-				a.agentLines = append(a.agentLines, agentLine{Kind: "note", Text: "已加载会话：" + session.Title})
+				a.chat.state.status = "已连接"
+				a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已加载会话：" + tab.title})
 				a.followAgent()
+				a.flushChatOutbox(tab)
 			})
 		})
 	}()

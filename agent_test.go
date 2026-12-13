@@ -79,12 +79,12 @@ func TestTheAgentFormAddsAnAgent(t *testing.T) {
 func TestTheAgentPanelAsksForAnAgent(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()
-	a.agentInput = "给 store 包加一个计数器"
+	a.chat.state.input = "给 store 包加一个计数器"
 	a.sendToAgent()
-	if len(a.agentLines) != 1 || a.agentLines[0].Kind != "note" {
-		t.Fatalf("lines: %+v", a.agentLines)
+	if len(a.chat.state.lines) != 1 || a.chat.state.lines[0].Kind != "note" {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
-	if a.agentInput == "" {
+	if a.chat.state.input == "" {
 		t.Fatal("the box was emptied without sending anything")
 	}
 }
@@ -109,19 +109,19 @@ func TestTheAgentPanelStartsAnAgent(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
-	if a.agentConn == nil || a.agentSession != "s1" {
-		t.Fatalf("conn %v session %q", a.agentConn != nil, a.agentSession)
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
+	if a.chat.rt.conn == nil || a.chat.state.session != "s1" {
+		t.Fatalf("conn %v session %q", a.chat.rt.conn != nil, a.chat.state.session)
 	}
-	a.agentInput = "嗨"
+	a.chat.state.input = "嗨"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy && agentSays(a.agentLines, "agent", "你好") })
-	if !agentSays(a.agentLines, "you", "嗨") {
-		t.Fatalf("lines: %+v", a.agentLines)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy && agentSays(a.chat.state.lines, "agent", "你好") })
+	if !agentSays(a.chat.state.lines, "you", "嗨") {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
 	a.stopAgent()
-	if a.agentConn != nil || a.agentSession != "" || a.agentStatus != "已停止" {
-		t.Fatalf("stopped: %v %q %q", a.agentConn != nil, a.agentSession, a.agentStatus)
+	if a.chat.rt.conn != nil || a.chat.state.session != "" || a.chat.state.status != "已停止" {
+		t.Fatalf("stopped: %v %q %q", a.chat.rt.conn != nil, a.chat.state.session, a.chat.state.status)
 	}
 }
 
@@ -144,48 +144,48 @@ func TestTheAgentPanelShowsToolsPlansAndAsks(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
 
-	a.agentInput = "tool"
+	a.chat.state.input = "tool"
 	a.sendToAgent()
 	// The tool ran, the plan came, and the agent waits for the answer.
-	pumpUntil(t, queue, func() bool { return len(a.agentPending) == 1 })
-	tool := agentLineOf(a.agentLines, "tool")
+	pumpUntil(t, queue, func() bool { return len(a.chat.state.pending) == 1 })
+	tool := agentLineOf(a.chat.state.lines, "tool")
 	if tool == nil || tool.State != "completed" || tool.Text != "运行 go test" || tool.Detail != "ok" {
 		t.Fatalf("tool: %+v", tool)
 	}
-	if len(a.agentPlan) != 3 || a.agentPlan[1].Status != "in_progress" {
-		t.Fatalf("plan: %+v", a.agentPlan)
+	if len(a.chat.state.plan) != 3 || a.chat.state.plan[1].Status != "in_progress" {
+		t.Fatalf("plan: %+v", a.chat.state.plan)
 	}
-	if !a.agentPlanOpen {
+	if !a.chat.state.planOpen {
 		t.Fatal("the plan is closed")
 	}
 	// Allowing it always answers the agent, and remembers the kind.
-	ask := a.agentPending[0].ask
+	ask := a.chat.state.pending[0].ask
 	if len(ask.Options) != 3 || ask.Options[1].Kind != "allow_always" {
 		t.Fatalf("options: %+v", ask.Options)
 	}
 	a.answerAgent(ask.Options[1])
-	if len(a.agentPending) != 0 {
-		t.Fatalf("pending: %+v", a.agentPending)
+	if len(a.chat.state.pending) != 0 {
+		t.Fatalf("pending: %+v", a.chat.state.pending)
 	}
-	if got := a.agentAllowed["edit"]; got != "always" {
-		t.Fatalf("allowed: %+v", a.agentAllowed)
+	if got := a.chat.state.allowed["edit"]; got != "always" {
+		t.Fatalf("allowed: %+v", a.chat.state.allowed)
 	}
-	pumpUntil(t, queue, func() bool { return !a.agentBusy })
-	if !agentSays(a.agentLines, "note", "已允许：写文件") {
-		t.Fatalf("lines: %+v", a.agentLines)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy })
+	if !agentSays(a.chat.state.lines, "note", "已允许：写文件") {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
 
 	// The next request of that kind needs no answer.
-	a.agentInput = "tool"
+	a.chat.state.input = "tool"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy })
-	if len(a.agentPending) != 0 {
-		t.Fatalf("the allowed kind asked again: %+v", a.agentPending)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy })
+	if len(a.chat.state.pending) != 0 {
+		t.Fatalf("the allowed kind asked again: %+v", a.chat.state.pending)
 	}
-	if !agentSays(a.agentLines, "note", "已允许（此前选择了总是允许）：写文件") {
-		t.Fatalf("lines: %+v", a.agentLines)
+	if !agentSays(a.chat.state.lines, "note", "已允许（此前选择了总是允许）：写文件") {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
 	a.stopAgent()
 }
@@ -199,12 +199,12 @@ func TestAnAgentThatNeedsTheUserSaysSo(t *testing.T) {
 	}
 	a.agentChosen = "Helper"
 	a.startAgent()
-	pumpUntil(t, queue, func() bool { return a.agentStatus == "已连接" })
-	a.agentInput = "问题"
+	pumpUntil(t, queue, func() bool { return a.chat.state.status == "已连接" })
+	a.chat.state.input = "问题"
 	a.sendToAgent()
-	pumpUntil(t, queue, func() bool { return !a.agentBusy })
-	if !agentSays(a.agentLines, "note", "Agent 需要你的补充：直接回答即可。") {
-		t.Fatalf("lines: %+v", a.agentLines)
+	pumpUntil(t, queue, func() bool { return !a.chat.state.busy })
+	if !agentSays(a.chat.state.lines, "note", "Agent 需要你的补充：直接回答即可。") {
+		t.Fatalf("lines: %+v", a.chat.state.lines)
 	}
 	a.stopAgent()
 }
