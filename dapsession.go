@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -91,9 +90,6 @@ type dapSession struct {
 
 	seq     int
 	waiting map[int]func(dapIncoming, error)
-
-	// The frames the adapter said, cut from what the core gave.
-	buffer []byte
 
 	// What the program does.
 	threads          []dapThread
@@ -225,6 +221,7 @@ func (a *app) debugSay(text string) {
 // read starts reading what the adapter says.
 func (s *dapSession) read() {
 	stream := s.adapter
+	var frames toolFrames
 	go func() {
 		for chunk := range stream.Messages() {
 			switch chunk.Method {
@@ -239,7 +236,7 @@ func (s *dapSession) read() {
 					if s.app.debug != s {
 						return
 					}
-					s.feed(payload.Data)
+					frames.feed(payload.Data, s.dispatch)
 				})
 			case "dap/exit":
 				s.app.update(func() {
@@ -256,23 +253,6 @@ func (s *dapSession) read() {
 			}
 		})
 	}()
-}
-
-// feed cuts what the adapter wrote into the frames of DAP.
-func (s *dapSession) feed(data string) {
-	s.buffer = append(s.buffer, data...)
-	for {
-		length, rest, whole := dapHead(s.buffer)
-		if !whole {
-			return
-		}
-		if len(rest) < length {
-			return
-		}
-		body := append([]byte(nil), rest[:length]...)
-		s.buffer = rest[length:]
-		s.dispatch(body)
-	}
 }
 
 // dispatch gives a message of the adapter what it asks for.
@@ -326,8 +306,7 @@ func (s *dapSession) sendRaw(message map[string]any) {
 	if err != nil {
 		return
 	}
-	frame := frameDAP(data)
-	go func() { _ = stream.Write(context.Background(), string(frame)) }()
+	go func() { _ = stream.Write(context.Background(), frame(data)) }()
 }
 
 // initialize handshakes with the adapter, as DAP asks, and starts the program.
@@ -812,35 +791,4 @@ func (a *app) debugBreakLines(path string) []int {
 	}
 	sort.Ints(lines)
 	return lines
-}
-
-// dapHead reads the header of a frame at the head of a buffer: the length of its
-// body, and what follows the header. It is false when the buffer holds no whole
-// header: one ends at a blank line, of \r\n\r\n, else of \n\n.
-func dapHead(buffer []byte) (length int, rest []byte, whole bool) {
-	at, next := -1, 0
-	if i := bytes.Index(buffer, []byte("\r\n\r\n")); i >= 0 {
-		at, next = i, 4
-	} else if i := bytes.Index(buffer, []byte("\n\n")); i >= 0 {
-		at, next = i, 2
-	}
-	if at < 0 {
-		return 0, buffer, false
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(buffer[:at]), "\r\n", "\n"), "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(key), "content-length") {
-			length, _ = strconv.Atoi(strings.TrimSpace(value))
-		}
-	}
-	return length, buffer[at+next:], length > 0
-}
-
-// frameDAP is a body as a message of DAP goes on the wire.
-func frameDAP(body []byte) []byte {
-	head := "Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n"
-	frame := make([]byte, 0, len(head)+len(body))
-	frame = append(frame, head...)
-	frame = append(frame, body...)
-	return frame
 }

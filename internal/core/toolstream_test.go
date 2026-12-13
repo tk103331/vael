@@ -9,8 +9,25 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
+
+func toolReplies(t *testing.T) (*Server, func() Message) {
+	replies := make(chan Message, 16)
+	s := &Server{ctx: context.Background(), streams: map[uint64]*serverStream{}, write: func(m Message) error { replies <- m; return nil }}
+	t.Cleanup(s.close)
+	return s, func() Message {
+		t.Helper()
+		select {
+		case m := <-replies:
+			return m
+		case <-time.After(3 * time.Second):
+			t.Fatal("stream did not finish")
+			return Message{}
+		}
+	}
+}
 
 func TestToolStreamsStopAndRelease(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -18,19 +35,7 @@ func TestToolStreamsStopAndRelease(t *testing.T) {
 	}
 	for _, method := range []string{"lsp", "dap", "dap/tcp"} {
 		t.Run(method, func(t *testing.T) {
-			replies := make(chan Message, 16)
-			s := &Server{ctx: context.Background(), streams: map[uint64]*serverStream{}, write: func(m Message) error { replies <- m; return nil }}
-			defer s.close()
-			next := func() Message {
-				t.Helper()
-				select {
-				case m := <-replies:
-					return m
-				case <-time.After(3 * time.Second):
-					t.Fatal("stream did not finish")
-					return Message{}
-				}
-			}
+			s, next := toolReplies(t)
 			params := []byte(`{"text":"printf ready; exec sleep 60"}`)
 			var peer net.Conn
 			if method == "dap/tcp" {
@@ -87,25 +92,47 @@ func TestToolStreamsStopAndRelease(t *testing.T) {
 	}
 }
 
+func TestToolOutputPreservesSplitUTF8(t *testing.T) {
+	body := `{"text":"é中文🚀"}`
+	wire := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
+	for _, protocol := range []string{"lsp", "dap"} {
+		t.Run(protocol, func(t *testing.T) {
+			s, next := toolReplies(t)
+			output := iotest.OneByteReader(strings.NewReader(wire))
+			s.relayTool(1, protocol, io.Discard, output, func() {}, nil)
+			var got strings.Builder
+			for {
+				m := next()
+				switch m.Method {
+				case protocol + "/output":
+					var data struct{ Data string }
+					if err := json.Unmarshal(m.Params, &data); err != nil {
+						t.Fatal(err)
+					}
+					got.WriteString(data.Data)
+				case protocol + "/exit":
+					if got.String() != wire {
+						t.Fatalf("got %d bytes, want %d: %q", got.Len(), len(wire), got.String())
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
 func TestToolOutputEOFReleasesProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
-	replies := make(chan Message, 4)
-	s := &Server{ctx: context.Background(), streams: map[uint64]*serverStream{}, write: func(m Message) error { replies <- m; return nil }}
-	defer s.close()
+	s, next := toolReplies(t)
 	// A process can close the protocol pipe and still keep stderr open.
 	s.answer(s.ctx, Message{Method: "lsp", Params: []byte(`{"text":"printf failed >&2; exec 1>&-; exec sleep 60"}`)})
-	if m := <-replies; m.Kind != KindResponse {
+	if m := next(); m.Kind != KindResponse {
 		t.Fatalf("start: %+v", m)
 	}
-	select {
-	case m := <-replies:
-		if m.Method != "lsp/exit" || !strings.Contains(string(m.Params), "failed") {
-			t.Fatalf("exit: %+v", m)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("stdout EOF left the tool running")
+	if m := next(); m.Method != "lsp/exit" || !strings.Contains(string(m.Params), "failed") {
+		t.Fatalf("exit: %+v", m)
 	}
 }
 

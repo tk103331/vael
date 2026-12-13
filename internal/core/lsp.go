@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"vael/internal/proc"
 )
@@ -113,14 +114,21 @@ func (s *Server) relayTool(request uint64, protocol string, input io.Writer, out
 	s.write(Message{Kind: KindResponse, ID: request, Result: result})
 	go func() {
 		buffer := make([]byte, 32<<10)
+		pending := 0
 		for {
-			n, err := output.Read(buffer)
-			if n > 0 {
-				s.notify(id, protocol+"/output", map[string]string{"data": string(buffer[:n])})
+			n, err := output.Read(buffer[pending:])
+			n += pending
+			end := n
+			if err == nil {
+				end = completeUTF8Prefix(buffer[:n])
+			}
+			if end > 0 {
+				s.notify(id, protocol+"/output", map[string]string{"data": string(buffer[:end])})
 			}
 			if err != nil {
 				break
 			}
+			pending = copy(buffer, buffer[end:n])
 		}
 		s.mu.Lock()
 		delete(s.streams, id)
@@ -133,6 +141,20 @@ func (s *Server) relayTool(request uint64, protocol string, input io.Writer, out
 		}
 		s.notify(id, protocol+"/exit", map[string]string{"log": text})
 	}()
+}
+
+// JSON replaces partial UTF-8, changing the byte length in Content-Length.
+// Only the last three bytes can be part of an unfinished rune.
+func completeUTF8Prefix(data []byte) int {
+	for i := len(data) - 1; i >= 0 && len(data)-i < utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(data)
 }
 
 func (s *Server) writeTool(m Message) {

@@ -420,7 +420,6 @@ type lspWire struct {
 	mu      sync.Mutex
 	nextID  int
 	waiting map[int]func(json.RawMessage, error)
-	buffer  []byte
 }
 
 func newLSPWire(session *lspSession, conn *core.LSP, app *app) *lspWire {
@@ -431,6 +430,7 @@ func newLSPWire(session *lspSession, conn *core.LSP, app *app) *lspWire {
 
 // read reads the messages of the server, a frame at a time.
 func (w *lspWire) read() {
+	var frames toolFrames
 	messages := w.conn.Messages()
 	for message := range messages {
 		switch message.Method {
@@ -441,9 +441,7 @@ func (w *lspWire) read() {
 			if json.Unmarshal(message.Params, &payload) != nil {
 				continue
 			}
-			for _, frame := range w.frames([]byte(payload.Data)) {
-				w.dispatch(frame)
-			}
+			frames.feed(payload.Data, w.dispatch)
 		case "lsp/exit":
 			var payload struct {
 				Log string `json:"log"`
@@ -458,44 +456,9 @@ func (w *lspWire) read() {
 	w.app.update(func() { w.sess.setStatus("已停止", "") })
 }
 
-// frames cuts the bytes the server wrote into the JSON messages of LSP,
-// which are framed by a header holding their length.
-func (w *lspWire) frames(data []byte) []json.RawMessage {
-	w.mu.Lock()
-	w.buffer = append(w.buffer, data...)
-	var out []json.RawMessage
-	for {
-		end := -1
-		header := 0
-		for i := 0; i+3 < len(w.buffer); i++ {
-			if w.buffer[i] == '\r' && w.buffer[i+1] == '\n' && w.buffer[i+2] == '\r' && w.buffer[i+3] == '\n' {
-				header, end = i, i+4
-				break
-			}
-		}
-		if end < 0 {
-			break
-		}
-		length := 0
-		for _, line := range strings.Split(string(w.buffer[:header]), "\r\n") {
-			key, value, ok := strings.Cut(line, ":")
-			if ok && strings.EqualFold(strings.TrimSpace(key), "content-length") {
-				length, _ = strconv.Atoi(strings.TrimSpace(value))
-			}
-		}
-		if length <= 0 || len(w.buffer) < end+length {
-			break
-		}
-		out = append(out, json.RawMessage(append([]byte(nil), w.buffer[end:end+length]...)))
-		w.buffer = w.buffer[end+length:]
-	}
-	w.mu.Unlock()
-	return out
-}
-
 // dispatch gives an answer to the request that waits for it, and everything
 // else to the editor.
-func (w *lspWire) dispatch(data json.RawMessage) {
+func (w *lspWire) dispatch(data []byte) {
 	var message struct {
 		ID     *int            `json:"id"`
 		Method string          `json:"method"`
@@ -614,11 +577,6 @@ func (w *lspWire) replyError(id, code int, message string) {
 		return
 	}
 	go func() { _ = w.conn.Write(context.Background(), frame(data)) }()
-}
-
-// frame wraps a message in the header LSP reads its length from.
-func frame(data []byte) string {
-	return "Content-Length: " + strconv.Itoa(len(data)) + "\r\n\r\n" + string(data)
 }
 
 // fileURI is the URI of a file, as LSP names it.

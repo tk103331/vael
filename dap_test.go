@@ -151,21 +151,24 @@ func TestLaunchJSONReadsConfigurations(t *testing.T) {
 	}
 }
 
-func TestDAPHeadReadsFrames(t *testing.T) {
-	body := []byte(`{"type":"event"}`)
-	frame := "Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + string(body)
-	length, rest, whole := dapHead([]byte(frame))
-	if !whole || length != len(body) || string(rest) != string(body) {
-		t.Fatalf("frame: %d %q %v", length, rest, whole)
-	}
-	// DLV writes the blank line of a header with \n alone.
-	loose := "Content-Length: " + strconv.Itoa(len(body)) + "\n\n" + string(body)
-	length, rest, whole = dapHead([]byte(loose))
-	if !whole || length != len(body) || string(rest) != string(body) {
-		t.Fatalf("loose frame: %d %q %v", length, rest, whole)
-	}
-	if _, _, whole := dapHead([]byte("Content-Length: 90\r\n")); whole {
-		t.Fatal("an incomplete header is whole")
+func TestToolFramesAcrossReadBoundaries(t *testing.T) {
+	first := `{"type":"event","text":"中文🚀"}`
+	second := `{"id":2}`
+	// Delve may use LF. A later CRLF header must not hide the first frame.
+	loose := "content-length: " + strconv.Itoa(len(first)) + "\n\n" + first
+	wire := loose + "Content-Type: application/json\r\n" + frame([]byte(second))
+	for cut := 0; cut <= len(wire); cut++ {
+		var frames toolFrames
+		var got []string
+		receive := func(body []byte) { got = append(got, string(body)) }
+		frames.feed(wire[:cut], receive)
+		if cut < len(loose) && len(got) != 0 {
+			t.Fatalf("dispatched incomplete frame at byte %d", cut)
+		}
+		frames.feed(wire[cut:], receive)
+		if len(got) != 2 || got[0] != first || got[1] != second {
+			t.Fatalf("split at byte %d: %q", cut, got)
+		}
 	}
 }
 
