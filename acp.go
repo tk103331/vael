@@ -415,8 +415,9 @@ type acpPermissionOption struct {
 // acpConn is a running agent, and the messages the editor and it go on
 // with.
 type acpConn struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	writeMu sync.Mutex // Never block close or dispatch on a pipe write.
 
 	mu     sync.Mutex
 	nextID int
@@ -595,14 +596,40 @@ func (c *acpConn) dispatch(message acpMessage) {
 
 // call sends a request, and waits for its answer.
 func (c *acpConn) call(ctx context.Context, method string, params any, result any) error {
-	_, wait, err := c.send(method, params)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return fmt.Errorf("Agent 已断开")
+	}
+	c.nextID++
+	id := c.nextID
+	wait := make(chan acpMessage, 1)
+	c.wait[id] = wait
+	c.mu.Unlock()
+	// Unregister even if encoding, writing or waiting fails. A late reply
+	// then has no recipient and cannot be mistaken for another call.
+	defer func() {
+		c.mu.Lock()
+		delete(c.wait, id)
+		c.mu.Unlock()
+	}()
+	message := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		message["params"] = params
+	}
+	if err := c.write(ctx, message); err != nil {
 		return err
 	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case message := <-wait:
+	case message, ok := <-wait:
+		if !ok {
+			return fmt.Errorf("Agent 已断开")
+		}
 		if message.Error != nil {
 			return fmt.Errorf("%s", message.Error.Message)
 		}
@@ -613,82 +640,33 @@ func (c *acpConn) call(ctx context.Context, method string, params any, result an
 	}
 }
 
-// send writes a request, and returns what its answer will come through.
-func (c *acpConn) send(method string, params any) (int, chan acpMessage, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return 0, nil, fmt.Errorf("Agent 已断开")
+// write serializes complete JSON-RPC lines without holding the request lock.
+func (c *acpConn) write(ctx context.Context, message map[string]any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	c.nextID++
-	id := c.nextID
-	wait := make(chan acpMessage, 1)
-	c.wait[id] = wait
-	message := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
-	if params != nil {
-		message["params"] = params
+	if c.Closed() {
+		return nil
 	}
-	data, err := json.Marshal(message)
-	if err != nil {
-		return 0, nil, err
-	}
-	if _, err := c.stdin.Write(append(data, '\n')); err != nil {
-		return 0, nil, err
-	}
-	return id, wait, nil
+	return json.NewEncoder(c.stdin).Encode(message)
 }
 
-// reply answers a request of the agent.
 func (c *acpConn) reply(id int, result any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return nil
-	}
-	message := map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
-	data, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	_, err = c.stdin.Write(append(data, '\n'))
-	return err
+	return c.write(context.Background(), map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-// replyError answers a request of the agent that the editor cannot do.
 func (c *acpConn) replyError(id int, code int, message string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return nil
-	}
-	data, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id,
-		"error": map[string]any{"code": code, "message": message},
-	})
-	if err != nil {
-		return err
-	}
-	_, err = c.stdin.Write(append(data, '\n'))
-	return err
+	return c.write(context.Background(), map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": message}})
 }
 
-// notify sends a notification, which no answer comes for.
 func (c *acpConn) notify(method string, params any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return nil
-	}
 	message := map[string]any{"jsonrpc": "2.0", "method": method}
 	if params != nil {
 		message["params"] = params
 	}
-	data, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	_, err = c.stdin.Write(append(data, '\n'))
-	return err
+	return c.write(context.Background(), message)
 }
 
 // close ends the agent.

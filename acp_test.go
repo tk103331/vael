@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -565,6 +566,67 @@ func promptWants(params json.RawMessage, words string) bool {
 		}
 	}
 	return false
+}
+
+func TestACPUnansweredCallsAreReleased(t *testing.T) {
+	for _, reason := range []string{"disconnect", "cancel", "write error", "encoding error"} {
+		t.Run(reason, func(t *testing.T) {
+			r, w := io.Pipe()
+			defer r.Close()
+			conn := &acpConn{stdin: w, wait: make(map[int]chan acpMessage)}
+			defer conn.close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var params any
+			switch reason {
+			case "encoding error":
+				params = make(chan int)
+			case "write error":
+				r.Close()
+			default:
+				go func() {
+					if _, err := bufio.NewReader(r).ReadBytes('\n'); err != nil {
+						return
+					}
+					if reason == "disconnect" {
+						conn.close()
+					} else {
+						cancel()
+					}
+				}()
+			}
+			err := conn.call(ctx, "session/list", params, nil)
+			if err == nil || err == context.DeadlineExceeded {
+				t.Fatalf("unanswered request: %v", err)
+			}
+			conn.mu.Lock()
+			defer conn.mu.Unlock()
+			if len(conn.wait) != 0 {
+				t.Fatalf("retained %d pending requests", len(conn.wait))
+			}
+		})
+	}
+}
+
+func TestACPCloseInterruptsBlockedWrite(t *testing.T) {
+	r, w := io.Pipe()
+	defer r.Close()
+	conn := &acpConn{stdin: w, wait: make(map[int]chan acpMessage)}
+	done := make(chan error, 1)
+	go func() { done <- conn.call(context.Background(), "session/list", nil, nil) }()
+	// Reading just the first byte leaves the rest of the write blocked.
+	if _, err := r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	go conn.close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("partial write succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("close waited on the blocked writer")
+	}
 }
 
 func TestACPListSessionsStopsOnRepeatedCursor(t *testing.T) {
