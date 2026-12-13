@@ -195,8 +195,7 @@ func (a *app) migrateWorktreeChangesNow(worktree workspace.Worktree) {
 				}
 				a.gitBusy = false
 				if a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.worktreesLoading = false
-					a.loadWorktrees()
+					a.refreshWorktrees()
 				}
 			})
 		}()

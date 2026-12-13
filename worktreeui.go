@@ -244,16 +244,25 @@ func (a *app) showWorktrees() {
 }
 
 func (a *app) loadWorktrees() {
-	if a.backend == nil || a.root == "" || a.worktreesLoading {
+	if !a.worktreesLoading {
+		a.refreshWorktrees()
+	}
+}
+
+// A Git change invalidates even a pending list or status count.
+func (a *app) refreshWorktrees() {
+	if a.backend == nil || a.root == "" {
 		return
 	}
 	a.worktreesLoading = true
+	a.worktreeRequest++
+	request := a.worktreeRequest
 	root, generation, backend, ctx := a.root, a.generation, a.backend, a.projectCtx
 	go func() {
 		output, err := backend.Git(ctx, root, "worktree", "list", "--porcelain")
 		items := workspace.ParseWorktrees(output)
 		a.update(func() {
-			if generation != a.generation {
+			if generation != a.generation || request != a.worktreeRequest {
 				return
 			}
 			a.worktreesLoading = false
@@ -263,14 +272,14 @@ func (a *app) loadWorktrees() {
 				return
 			}
 			a.worktrees = items
-			a.loadWorktreeChanges(items, generation)
+			a.loadWorktreeChanges(items, generation, request)
 		})
 	}()
 }
 
 // loadWorktreeChanges counts the uncommitted changes of each worktree in
 // the background, so the list says what removing one would lose.
-func (a *app) loadWorktreeChanges(items []workspace.Worktree, generation int) {
+func (a *app) loadWorktreeChanges(items []workspace.Worktree, generation, request int) {
 	backend, ctx := a.backend, a.projectCtx
 	for _, worktree := range items {
 		if worktree.Bare || worktree.Prunable {
@@ -289,7 +298,7 @@ func (a *app) loadWorktreeChanges(items []workspace.Worktree, generation int) {
 				}
 			}
 			a.update(func() {
-				if generation != a.generation {
+				if generation != a.generation || request != a.worktreeRequest {
 					return
 				}
 				if a.worktreeChanges == nil {

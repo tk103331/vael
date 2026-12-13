@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vael/internal/core"
 	"vael/internal/workspace"
@@ -73,6 +74,43 @@ func TestGitPanelReadsBranchesAndCommits(t *testing.T) {
 	pumpUntil(t, queue, func() bool { return !a.commitsLoading })
 	if len(a.commits) == 0 || !strings.Contains(a.commits[0], "first") {
 		t.Fatalf("%+v", a.commits)
+	}
+}
+
+func TestGitActionReadsTheOperationOnce(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		a, queue := testDispatchApp(t)
+		root := gitRepository(t)
+		a.root = root
+		var previous func()
+		if pending {
+			// Deliver an earlier status result only after the action starts its probe.
+			a.refreshGit()
+			select {
+			case previous = <-queue:
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing status callback")
+			}
+		}
+		marker := filepath.Join(root, ".git", "MERGE_HEAD")
+		a.gitAction(func() error { return os.WriteFile(marker, []byte("0123456789012345678901234567890123456789\n"), 0600) })
+		pumpUntil(t, queue, func() bool { return !a.gitBusy })
+		if previous != nil {
+			previous()
+		}
+		pumpUntil(t, queue, func() bool { return !a.refreshing && a.gitOperation == "merge" })
+		if a.gitOperationRequest != 1 {
+			t.Fatalf("pending=%v: action started %d probes", pending, a.gitOperationRequest)
+		}
+		// A change outside Vael must still be detected by ordinary refreshes.
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshGit()
+		pumpUntil(t, queue, func() bool { return !a.refreshing && a.gitOperation == "" })
+		if a.gitOperationRequest != 2 {
+			t.Fatalf("pending=%v: got %d probes after ordinary refresh", pending, a.gitOperationRequest)
+		}
 	}
 }
 

@@ -249,6 +249,7 @@ type app struct {
 	repo                             *workspace.Repository
 	worktrees                        []workspace.Worktree
 	worktreesLoading                 bool
+	worktreeRequest                  int
 	worktreesError                   string
 	worktreePrompt                   *worktreePrompt
 	worktreeLocation                 string
@@ -688,6 +689,7 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.entries, a.expanded, a.loading = map[string][]workspace.Entry{}, map[string]bool{root: true}, map[string]bool{}
 	a.forgetFileStamps()
 	a.repo, a.refreshing, a.gitBusy = nil, false, false
+	a.gitOperation = ""
 	a.worktrees, a.worktreesLoading, a.worktreesError = nil, false, ""
 	a.worktreeChanges = nil
 	a.worktreeMenuOpen = false
@@ -1030,6 +1032,7 @@ func (a *app) refreshGit() {
 		return
 	}
 	a.refreshing = true
+	operationRequest := a.gitOperationRequest
 	root, generation := a.root, a.generation
 	backend := a.backend
 	ctx := a.projectCtx
@@ -1042,7 +1045,10 @@ func (a *app) refreshGit() {
 			a.refreshing = false
 			a.repo = repo
 			a.gitError = ""
-			a.refreshGitOperation()
+			// A Git action may already have probed the markers while status ran.
+			if operationRequest == a.gitOperationRequest {
+				a.refreshGitOperation()
+			}
 			if err != nil {
 				a.gitError = err.Error()
 			}
@@ -1078,12 +1084,8 @@ func (a *app) gitAction(fn func() error) {
 			a.refreshGit()
 			// A checkout or a worktree removal changes which branch each
 			// worktree has, and the menus read that.
-			a.loadWorktrees()
+			a.refreshWorktrees()
 			a.refreshGitOperation()
-			if a.bottomTab == "git" && a.gitTab == "worktrees" {
-				a.worktreesLoading = false
-				a.loadWorktrees()
-			}
 			if a.bottomTab == "git" {
 				a.logLoaded = false
 				a.loadLog()

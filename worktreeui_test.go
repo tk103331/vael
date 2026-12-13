@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"vael/internal/core"
@@ -331,5 +332,36 @@ func TestANewWorktreeCopiesTheIgnoredFiles(t *testing.T) {
 	}
 	if out, err := exec.Command("git", "-C", root, "branch", "--list", "feature/env").Output(); err != nil || len(out) == 0 {
 		t.Fatalf("the branch was not made: %s %v", out, err)
+	}
+}
+
+// Hold the first UI callback until a Git action has started a fresh query.
+func TestGitActionSupersedesOneWorktreeRefresh(t *testing.T) {
+	a, q := testDispatchApp(t)
+	a.root = gitRepository(t)
+	a.bottomTab, a.gitTab = "git", "worktrees"
+	a.loadWorktrees()
+	a.loadWorktrees()
+	if a.worktreeRequest != 1 {
+		t.Fatal("menu refresh was not coalesced")
+	}
+	var old func()
+	select {
+	case old = <-q:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no worktree response")
+	}
+	a.gitAction(func() error { return nil })
+	pumpUntil(t, q, func() bool { return !a.gitBusy })
+	if a.worktreeRequest != 2 {
+		t.Fatalf("expected one new query, got %d", a.worktreeRequest-1)
+	}
+	old()
+	if !a.worktreesLoading || len(a.worktrees) != 0 {
+		t.Fatal("stale result replaced pending refresh")
+	}
+	pumpUntil(t, q, func() bool { return !a.worktreesLoading })
+	if len(a.worktrees) != 1 || a.worktreesError != "" {
+		t.Fatalf("worktrees: %+v %s", a.worktrees, a.worktreesError)
 	}
 }
