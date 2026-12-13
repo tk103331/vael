@@ -206,6 +206,45 @@ func TestLocalAndStreamHaveSameBehavior(t *testing.T) {
 	t.Run("local", func(t *testing.T) { exerciseClient(t, NewLocal()) })
 	t.Run("stream", func(t *testing.T) { exerciseClient(t, streamClient(t)) })
 }
+
+// A fast tool can send its entire output before the subscribing goroutine
+// resumes. Deliver both notifications while the request is still in Write.
+type immediateTool struct{ stream *Stream }
+
+func (tool *immediateTool) Write(data []byte) (int, error) {
+	request, err := decode(data)
+	if err != nil {
+		return 0, err
+	}
+	tool.stream.dispatch(Message{Kind: KindResponse, ID: request.ID, Result: json.RawMessage(`{"stream":7}`)})
+	for _, method := range []string{"lsp/output", "lsp/exit"} {
+		tool.stream.dispatch(Message{Kind: KindNotification, StreamID: 7, Method: method})
+	}
+	return len(data), nil
+}
+
+func (*immediateTool) Close() error { return nil }
+
+func TestSubscribeKeepsImmediateNotifications(t *testing.T) {
+	reader, peer := net.Pipe()
+	defer peer.Close()
+	tool := &immediateTool{}
+	stream := NewStream(tool, reader, nil)
+	tool.stream = stream
+	sub, err := stream.Subscribe(t.Context(), "lsp", nil)
+	stream.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for m := range sub.Messages() {
+		got = append(got, m.Method)
+	}
+	if !slices.Equal(got, []string{"lsp/output", "lsp/exit"}) {
+		t.Fatalf("messages: %v", got)
+	}
+}
+
 func TestConcurrentRequestsAndCancellation(t *testing.T) {
 	c := streamClient(t)
 	var wg sync.WaitGroup

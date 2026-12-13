@@ -41,11 +41,16 @@ type Stream struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	next    uint64
-	pending map[uint64]chan Message
+	pending map[uint64]pendingRequest
 	subs    map[uint64]*subscription
 	closed  error
 	done    chan struct{}
 	once    sync.Once
+}
+
+type pendingRequest struct {
+	reply chan Message
+	sub   *subscription
 }
 
 type subscription struct {
@@ -61,7 +66,7 @@ type subscription struct {
 func NewStream(input io.WriteCloser, output io.ReadCloser, stop func() error) *Stream {
 	s := &Stream{
 		input: input, output: output, stop: stop,
-		pending: map[uint64]chan Message{},
+		pending: map[uint64]pendingRequest{},
 		subs:    map[uint64]*subscription{},
 		done:    make(chan struct{}),
 	}
@@ -85,12 +90,12 @@ func (s *Stream) fail(err error) {
 		close(s.done)
 	}
 	pending := s.pending
-	s.pending = map[uint64]chan Message{}
+	s.pending = map[uint64]pendingRequest{}
 	subs := s.subs
 	s.subs = map[uint64]*subscription{}
 	s.mu.Unlock()
-	for id, ch := range pending {
-		ch <- Message{Kind: KindError, ID: id, Error: &Error{Code: CodeInternal, Message: err.Error()}}
+	for id, request := range pending {
+		request.reply <- Message{Kind: KindError, ID: id, Error: &Error{Code: CodeInternal, Message: err.Error()}}
 	}
 	for _, sub := range subs {
 		sub.close()
@@ -129,11 +134,26 @@ func (s *Stream) dispatch(m Message) {
 		}
 	case KindResponse, KindError:
 		s.mu.Lock()
-		ch := s.pending[m.ID]
+		request, ok := s.pending[m.ID]
 		delete(s.pending, m.ID)
+		// Install the subscription before the reader can dispatch the next
+		// line, even if Subscribe has not resumed yet.
+		if sub := request.sub; sub != nil && m.Kind == KindResponse {
+			var opened struct {
+				Stream uint64 `json:"stream"`
+			}
+			if err := json.Unmarshal(m.Result, &opened); err != nil {
+				m.Kind, m.Error = KindError, asError(err)
+			} else if opened.Stream == 0 || s.subs[opened.Stream] != nil {
+				m.Kind, m.Error = KindError, &Error{Code: CodeInvalid, Message: "核心返回了无效的订阅 ID"}
+			} else {
+				sub.streamID = opened.Stream
+				s.subs[opened.Stream] = sub
+			}
+		}
 		s.mu.Unlock()
-		if ch != nil {
-			ch <- m
+		if ok {
+			request.reply <- m
 		}
 	}
 }
@@ -155,48 +175,23 @@ func (s *Stream) write(m Message) error {
 
 // Call runs one request and waits for its answer.
 func (s *Stream) Call(ctx context.Context, method string, input, output any) error {
-	if err := ctx.Err(); err != nil {
+	result, err := s.request(ctx, method, input, nil)
+	if err != nil || output == nil {
 		return err
 	}
-	data, err := json.Marshal(input)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.closed != nil {
-		err := s.closed
-		s.mu.Unlock()
-		return err
-	}
-	s.next++
-	id := s.next
-	ch := make(chan Message, 1)
-	s.pending[id] = ch
-	s.mu.Unlock()
-	if err = s.write(Message{Kind: KindRequest, ID: id, Method: method, Params: data}); err != nil {
-		return err
-	}
-	select {
-	case m := <-ch:
-		if m.Kind == KindError {
-			return errorOf(m.Error)
-		}
-		if output == nil {
-			return nil
-		}
-		return json.Unmarshal(m.Result, output)
-	case <-ctx.Done():
-		s.mu.Lock()
-		delete(s.pending, id)
-		s.mu.Unlock()
-		// The core is told to stop: the work it does for this request ends.
-		go func() { _ = s.write(Message{Kind: KindCancel, ID: id}) }()
-		return ctx.Err()
-	}
+	return json.Unmarshal(result, output)
 }
 
 // Subscribe holds a stream of messages the core pushes.
 func (s *Stream) Subscribe(ctx context.Context, method string, input any) (Subscription, error) {
+	sub := &subscription{wait: make(chan struct{}), owner: s}
+	if _, err := s.request(ctx, method, input, sub); err != nil {
+		return nil, err
+	}
+	return sub, nil
+}
+
+func (s *Stream) request(ctx context.Context, method string, input any, sub *subscription) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -212,36 +207,32 @@ func (s *Stream) Subscribe(ctx context.Context, method string, input any) (Subsc
 	}
 	s.next++
 	id := s.next
-	ch := make(chan Message, 1)
-	s.pending[id] = ch
+	reply := make(chan Message, 1)
+	s.pending[id] = pendingRequest{reply: reply, sub: sub}
 	s.mu.Unlock()
-	if err = s.write(Message{Kind: KindRequest, ID: id, Method: method, Params: data}); err != nil {
+	if err := s.write(Message{Kind: KindRequest, ID: id, Method: method, Params: data}); err != nil {
 		return nil, err
 	}
 	var answer Message
 	select {
-	case answer = <-ch:
+	case answer = <-reply:
 	case <-ctx.Done():
 		s.mu.Lock()
+		_, pending := s.pending[id]
 		delete(s.pending, id)
 		s.mu.Unlock()
-		go func() { _ = s.write(Message{Kind: KindCancel, ID: id}) }()
-		return nil, ctx.Err()
+		if pending {
+			go func() { _ = s.write(Message{Kind: KindCancel, ID: id}) }()
+			return nil, ctx.Err()
+		}
+		// Dispatch or disconnect already claimed this request. In particular,
+		// a newly opened subscription must be returned to its owner.
+		answer = <-reply
 	}
 	if answer.Kind == KindError {
 		return nil, errorOf(answer.Error)
 	}
-	var opened struct {
-		Stream uint64 `json:"stream"`
-	}
-	if err = json.Unmarshal(answer.Result, &opened); err != nil {
-		return nil, err
-	}
-	sub := &subscription{wait: make(chan struct{}), streamID: opened.Stream, owner: s}
-	s.mu.Lock()
-	s.subs[opened.Stream] = sub
-	s.mu.Unlock()
-	return sub, nil
+	return answer.Result, nil
 }
 
 // Close ends the stream and the process behind it.
