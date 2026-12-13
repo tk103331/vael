@@ -22,6 +22,24 @@ import (
 // the editor chose. Vael installs nothing a debugger does not say to install, and
 // nothing that is not the package its SHA-256 names.
 
+// Capture the target on the UI thread. A background probe or install must
+// keep using the same core, project and tool directory across project changes.
+type toolEnvironment struct {
+	backend              *core.Client
+	root, file, toolsDir string
+}
+
+func (a *app) toolEnvironment() toolEnvironment {
+	env := toolEnvironment{backend: a.backend, root: a.root}
+	if a.connection == nil {
+		env.toolsDir = a.toolsDir
+	}
+	if tab := a.active(); tab != nil {
+		env.file = tab.path
+	}
+	return env
+}
+
 // dapInstalls are the adapters whose tool the editor may install.
 func (a *app) dapInstalls() []dapAdapter {
 	var adapters []dapAdapter
@@ -48,31 +66,10 @@ func (a *app) dapInstall(adapter dapAdapter) {
 		return
 	}
 	a.debugInstallBusy = adapter.Type
-	root, generation := a.root, a.generation
-	backend := a.backend
-	ctx := a.projectCtx
+	env, generation, ctx := a.toolEnvironment(), a.generation, a.projectCtx
 	a.debugSay("安装 " + adapter.Name + "：" + dapInstallLabel(adapter))
 	go func() {
-		info, infoErr := backend.Info(ctx)
-		var err error
-		var output string
-		if infoErr != nil {
-			err = infoErr
-		} else {
-			switch {
-			case adapter.Install.Download != nil:
-				output, err = a.dapDownloadTool(adapter)
-			case adapter.Install.Command != "":
-				result, runErr := backend.Run(ctx, root, adapter.Install.Command, 10*time.Minute)
-				err = runErr
-				output = result.Output
-				if err == nil && result.Code != 0 {
-					err = fmt.Errorf("命令以 %d 退出", result.Code)
-				}
-			default:
-				err = errors.New("没有可执行的安装步骤")
-			}
-		}
+		info, output, err := env.installTool(ctx, adapter)
 		a.update(func() {
 			if generation != a.generation {
 				a.debugInstallBusy = ""
@@ -100,24 +97,38 @@ func (a *app) dapInstall(adapter dapAdapter) {
 	}()
 }
 
-// dapDownloadTool downloads and verifies a tool on the editor, then writes its
-// files into the active environment through the core.
-func (a *app) dapDownloadTool(adapter dapAdapter) (string, error) {
-	download := adapter.Install.Download
-	backend := a.backend
-	if backend == nil {
-		return "", errors.New("没有工作环境")
+// Both language servers and debug adapters install in the target environment.
+func (env toolEnvironment) installTool(ctx context.Context, adapter dapAdapter) (core.Info, string, error) {
+	if env.backend == nil {
+		return core.Info{}, "", errors.New("没有工作环境")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	info, err := backend.Info(ctx)
+	info, err := env.backend.Info(ctx)
 	if err != nil {
-		return "", err
+		return info, "", err
 	}
+	if adapter.Install.Download != nil {
+		output, err := env.downloadTool(ctx, info, adapter)
+		return info, output, err
+	}
+	if adapter.Install.Command == "" {
+		return info, "", errors.New("没有可执行的安装步骤")
+	}
+	result, err := env.backend.Run(ctx, env.root, adapter.Install.Command, 10*time.Minute)
+	if err == nil && result.Code != 0 {
+		err = fmt.Errorf("命令以 %d 退出", result.Code)
+	}
+	return info, result.Output, err
+}
+
+// downloadTool verifies the package locally before writing it through the core.
+func (env toolEnvironment) downloadTool(ctx context.Context, info core.Info, adapter dapAdapter) (string, error) {
+	download := adapter.Install.Download
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
 	if info.Home == "" {
 		return "", errors.New("目标环境没有 home 目录")
 	}
-	url := a.dapExpandToolURLFor(download.URL, info)
+	url := env.expandToolURL(download.URL, info)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -138,7 +149,7 @@ func (a *app) dapDownloadTool(adapter dapAdapter) (string, error) {
 	if !verifySHA(data, download.SHA256) {
 		return "", errors.New("下载的包校验失败（SHA-256 不符）")
 	}
-	dir := a.dapToolsRoot(info, adapter.Type)
+	dir := env.toolsRoot(info, adapter.Type)
 	kind := download.Archive
 	if kind == "" {
 		kind = pluginPackageKind(data)
@@ -176,7 +187,7 @@ func (a *app) dapDownloadTool(adapter dapAdapter) (string, error) {
 			if filepath.Clean(rel) == filepath.Clean(filepath.FromSlash(bin)) {
 				mode |= 0o111
 			}
-			return backend.WriteBytes(ctx, remote, body, mode)
+			return env.backend.WriteBytes(ctx, remote, body, mode)
 		})
 		if err != nil {
 			return "", err
@@ -190,32 +201,20 @@ func (a *app) dapDownloadTool(adapter dapAdapter) (string, error) {
 			}
 		}
 		path := filepath.ToSlash(filepath.Join(dir, filepath.FromSlash(bin)))
-		if err := backend.WriteBytes(ctx, path, data, 0o755); err != nil {
+		if err := env.backend.WriteBytes(ctx, path, data, 0o755); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("已下载 %s，%d 字节", url, len(data)), nil
 	}
 	return fmt.Sprintf("已下载 %s，%d 字节", url, len(data)), nil
 }
 
-// dapExpandToolURL replaces the system and the machine in the address of a tool.
-func (a *app) dapExpandToolURL(url string) string {
-	return a.dapExpandToolURLFor(url, a.environmentInfo)
-}
-
-func (a *app) dapExpandToolURLFor(url string, info core.Info) string {
+func (env toolEnvironment) expandToolURL(url string, info core.Info) string {
 	goos, arch := info.OS, info.Arch
 	if goos == "" {
 		goos = runtime.GOOS
 	}
 	if arch == "" {
 		arch = runtime.GOARCH
-	}
-	switch arch {
-	case "amd64":
-		arch = "amd64"
-	case "arm64":
-		arch = "arm64"
 	}
 	replacements := []string{
 		"${os}", goos,
@@ -226,7 +225,7 @@ func (a *app) dapExpandToolURLFor(url string, info core.Info) string {
 	for i := 0; i+1 < len(replacements); i += 2 {
 		url = strings.ReplaceAll(url, replacements[i], replacements[i+1])
 	}
-	return a.dapExpand(url)
+	return env.expand(url)
 }
 
 // dapInstallLabel is what installing the tool of an adapter says.
@@ -258,20 +257,18 @@ func (a *app) refreshDAPToolStates() {
 	if a.backend == nil {
 		return
 	}
-	backend, generation, ctx := a.backend, a.generation, a.projectCtx
+	env, generation, ctx := a.toolEnvironment(), a.generation, a.projectCtx
+	adapters := a.dapAdapters()
 	go func() {
-		info, err := backend.Info(ctx)
+		info, err := env.backend.Info(ctx)
 		installed := map[string]bool{}
 		if err == nil {
-			for _, adapter := range a.dapAdapters() {
-				if adapter.Install == nil || adapter.Install.Download == nil {
-					continue
-				}
-				path := a.dapToolPathFor(info, adapter)
+			for _, adapter := range adapters {
+				path := env.toolPath(info, adapter)
 				if path == "" {
 					continue
 				}
-				file, statErr := backend.Stat(ctx, path)
+				file, statErr := env.backend.Stat(ctx, path)
 				installed[adapter.Type] = statErr == nil && !file.Directory
 			}
 		}
@@ -287,14 +284,14 @@ func (a *app) refreshDAPToolStates() {
 	}()
 }
 
-func (a *app) dapToolsRoot(info core.Info, adapterType string) string {
-	if a.connection == nil && a.toolsDir != "" {
-		return filepath.ToSlash(filepath.Join(a.toolsDir, adapterType))
+func (env toolEnvironment) toolsRoot(info core.Info, adapterType string) string {
+	if env.toolsDir != "" {
+		return filepath.ToSlash(filepath.Join(env.toolsDir, adapterType))
 	}
 	return filepath.ToSlash(filepath.Join(info.Home, ".local", "share", "vael", "tools", adapterType))
 }
 
-func (a *app) dapToolPathFor(info core.Info, adapter dapAdapter) string {
+func (env toolEnvironment) toolPath(info core.Info, adapter dapAdapter) string {
 	if info.Home == "" || adapter.Install == nil || adapter.Install.Download == nil {
 		return ""
 	}
@@ -305,7 +302,7 @@ func (a *app) dapToolPathFor(info core.Info, adapter dapAdapter) string {
 	if bin == "" || bin == "." {
 		return ""
 	}
-	return filepath.ToSlash(filepath.Join(a.dapToolsRoot(info, adapter.Type), filepath.FromSlash(bin)))
+	return filepath.ToSlash(filepath.Join(env.toolsRoot(info, adapter.Type), filepath.FromSlash(bin)))
 }
 
 // dapInstallView is the list of the tools the editor may install, in the panel of

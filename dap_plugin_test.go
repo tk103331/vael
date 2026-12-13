@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -226,7 +225,9 @@ func toolArchive(t *testing.T, bin, content string) ([]byte, string) {
 
 func TestInstallDownloadsTheToolOfTheAdapter(t *testing.T) {
 	data, sum := toolArchive(t, "dlv", "#!/bin/sh\necho dlv\n")
+	ready := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-ready
 		_, _ = w.Write(data)
 	}))
 	defer server.Close()
@@ -239,11 +240,19 @@ func TestInstallDownloadsTheToolOfTheAdapter(t *testing.T) {
 		Install: &dapInstall{Label: "下载", Download: &workspace.PluginDebuggerDownload{
 			URL: server.URL + "/${os}-${arch}.zip", SHA256: sum, Bin: "dlv",
 		}}}
+	// The download belongs to the environment that started it.
+	original, other := a.toolsDir, t.TempDir()
 	a.dapInstall(adapter)
+	a.toolsDir = other
+	close(ready)
 	pumpUntil(t, queue, func() bool { return a.debugInstallBusy == "" && a.message != "" })
 	if !strings.Contains(a.message, "已安装") {
 		t.Fatalf("message: %q log %v", a.message, a.debugLog)
 	}
+	if _, err := os.Stat(filepath.Join(other, "go", "dlv")); !os.IsNotExist(err) {
+		t.Fatal("download switched target directory")
+	}
+	a.toolsDir = original
 	tool := filepath.Join(a.toolsDir, "go", "dlv")
 	info, err := os.Stat(tool)
 	if err != nil {
@@ -266,7 +275,30 @@ func TestInstallDownloadsTheToolOfTheAdapter(t *testing.T) {
 	if !strings.Contains(a.message, "校验失败") {
 		t.Fatalf("message: %q", a.message)
 	}
-	_ = time.Now
+}
+
+func TestLanguageServerDownloadKeepsArguments(t *testing.T) {
+	data, sum := toolArchive(t, "bin/server", "fixture")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	a, queue := testDispatchApp(t)
+	a.root, a.toolsDir = t.TempDir(), t.TempDir()
+	command := "server --stdio"
+	a.lspSet.Languages = map[string]lspSetting{"go": {Enabled: false, Command: command}}
+	a.lspCmd = map[string]*string{"go": &command}
+	a.lspInstall(lspServer{Language: "go", Command: command, Install: &workspace.PluginDebuggerInstall{
+		Download: &workspace.PluginDebuggerDownload{URL: server.URL + "/server.zip", SHA256: sum, Bin: "bin/server"},
+	}})
+	pumpUntil(t, queue, func() bool { return a.lspInstallBusy == "" })
+	path := filepath.Join(a.toolsDir, "lsp-go", "bin", "server")
+	if command != filepath.ToSlash(path)+" --stdio" || a.lsps["go"] != nil {
+		t.Fatalf("command=%q status=%q", command, a.message)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTheExampleDebuggerPluginLoads(t *testing.T) {

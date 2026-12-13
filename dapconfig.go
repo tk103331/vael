@@ -307,16 +307,11 @@ func firstOf(values []string) string {
 	return values[0]
 }
 
-// dapToolPath is where the tool of an adapter is when the editor downloaded it.
-func (a *app) dapToolPath(adapter dapAdapter) string {
-	return a.dapToolPathFor(a.environmentInfo, adapter)
-}
-
 // dapAdapterCommand is the program of an adapter: the tool the editor downloaded
 // when it did, else the one the system finds.
 func (a *app) dapAdapterCommand(adapter dapAdapter) string {
 	if a.dapToolInstalled[adapter.Type] {
-		if path := a.dapToolPath(adapter); path != "" {
+		if path := a.toolEnvironment().toolPath(a.environmentInfo, adapter); path != "" {
 			return path
 		}
 	}
@@ -410,19 +405,16 @@ func (a *app) dapLaunchJSON() []byte {
 	return append(data, '\n')
 }
 
-// dapExpand replaces the variables VS Code puts in a debug configuration: the
-// project, the file that is open, and the environment.
-func (a *app) dapExpand(value string) string {
-	active := a.active()
-	file, dir := "", ""
-	if active != nil {
-		file = active.path
-		dir = filepath.Dir(active.path)
+// expand resolves the project, active file and environment variables.
+func (env toolEnvironment) expand(value string) string {
+	dir := ""
+	if env.file != "" {
+		dir = filepath.Dir(env.file)
 	}
 	replacements := []string{
-		"${workspaceFolder}", a.root,
-		"${workspaceRoot}", a.root,
-		"${file}", file,
+		"${workspaceFolder}", env.root,
+		"${workspaceRoot}", env.root,
+		"${file}", env.file,
 		"${fileDirname}", dir,
 	}
 	for i := 0; i+1 < len(replacements); i += 2 {
@@ -446,16 +438,17 @@ func (a *app) dapExpand(value string) string {
 // dapExpandBody is a configuration with its variables replaced, as the adapter
 // reads it.
 func (a *app) dapExpandBody(body map[string]any) map[string]any {
+	env := a.toolEnvironment()
 	expanded := make(map[string]any, len(body))
 	for key, value := range body {
 		switch typed := value.(type) {
 		case string:
-			expanded[key] = a.dapExpand(typed)
+			expanded[key] = env.expand(typed)
 		case []any:
 			items := make([]any, len(typed))
 			for i, item := range typed {
 				if text, ok := item.(string); ok {
-					items[i] = a.dapExpand(text)
+					items[i] = env.expand(text)
 				} else {
 					items[i] = item
 				}
@@ -465,7 +458,7 @@ func (a *app) dapExpandBody(body map[string]any) map[string]any {
 			nested := make(map[string]any, len(typed))
 			for name, inner := range typed {
 				if text, ok := inner.(string); ok {
-					nested[name] = a.dapExpand(text)
+					nested[name] = env.expand(text)
 				} else {
 					nested[name] = inner
 				}

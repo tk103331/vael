@@ -1,11 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
 
 	"vael/internal/workspace"
 )
@@ -43,39 +40,20 @@ func (a *app) lspInstall(server lspServer) {
 		return
 	}
 	goos, _ := a.registryPlatform()
-	if goos == "" {
-		goos = runtime.GOOS
-	}
 	command := lspInstallCommand(server.Install, goos)
 	if command == "" && server.Install.Download == nil {
 		a.message, a.messageKind = "没有适用于当前环境的安装步骤", "error"
 		return
 	}
 	a.lspInstallBusy = server.Language
-	root, generation := a.root, a.generation
-	backend, ctx := a.backend, a.projectCtx
+	env, generation, ctx := a.toolEnvironment(), a.generation, a.projectCtx
+	program, args := splitCommand(server.Command)
+	adapter := dapAdapter{
+		Type: "lsp-" + server.Language, Command: filepath.Base(program),
+		Install: &dapInstall{Command: command, Download: server.Install.Download},
+	}
 	go func() {
-		info, err := backend.Info(ctx)
-		if err == nil {
-			if server.Install.Download != nil {
-				program, args := splitCommand(server.Command)
-				adapter := dapAdapter{
-					Type: "lsp-" + server.Language, Command: filepath.Base(program),
-					Install: &dapInstall{Download: server.Install.Download},
-				}
-				_, err = a.dapDownloadTool(adapter)
-				if err == nil {
-					path := a.dapToolPathFor(info, adapter)
-					server.Command = strings.TrimSpace(strings.Join(append([]string{path}, args...), " "))
-				}
-			} else {
-				result, runErr := backend.Run(ctx, root, command, 10*time.Minute)
-				err = runErr
-				if err == nil && result.Code != 0 {
-					err = fmt.Errorf("命令以 %d 退出", result.Code)
-				}
-			}
-		}
+		info, _, err := env.installTool(ctx, adapter)
 		a.update(func() {
 			if generation != a.generation {
 				a.lspInstallBusy = ""
@@ -87,9 +65,10 @@ func (a *app) lspInstall(server lspServer) {
 				a.message, a.messageKind = "安装 "+server.Name+" 失败："+firstLine(err.Error(), 180), "error"
 				return
 			}
-			if server.Install.Download != nil {
+			if adapter.Install.Download != nil {
 				if command, ok := a.lspCmd[server.Language]; ok && command != nil {
-					*command = server.Command
+					path := env.toolPath(info, adapter)
+					*command = strings.TrimSpace(strings.Join(append([]string{path}, args...), " "))
 				}
 				a.applyLSPSettings()
 			}
