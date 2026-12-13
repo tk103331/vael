@@ -24,10 +24,6 @@ type Server struct {
 	write      func(Message) error
 	streams    map[uint64]*serverStream
 	nextStream uint64
-	// lsps are the language servers the streams run.
-	lsps map[uint64]*lspProcess
-	// daps are the debug adapters the streams run, and the sessions they listen on.
-	daps map[uint64]*dapProcess
 	// forwards are the TCP connections the streams carry for the client.
 	forwards map[uint64]*forwardStream
 	closed   bool
@@ -36,13 +32,15 @@ type Server struct {
 	ctx context.Context
 }
 
-// serverStream is a subscription the client holds: the files it watches.
+// serverStream is a subscription held by the client.
 type serverStream struct {
 	id    uint64
 	paths []string
 	// stamps are the files as the client last saw them.
-	stamps map[string]workspace.Stamp
-	cancel context.CancelFunc
+	stamps   map[string]workspace.Stamp
+	cancel   context.CancelFunc
+	protocol string // Only LSP and DAP streams have writable input.
+	input    io.Writer
 }
 
 // Serve answers the requests of a client over a stream, until the stream
@@ -86,12 +84,6 @@ func (s *Server) close() {
 func (s *Server) serve(ctx context.Context, reader *bufio.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	type request struct {
-		id     uint64
-		method string
-		params json.RawMessage
-		cancel context.CancelFunc
-	}
 	running := map[uint64]context.CancelFunc{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -163,17 +155,11 @@ func (s *Server) answer(ctx context.Context, m Message) {
 	case "run":
 		s.startRun(ctx, m)
 		return
-	case "lsp":
-		s.startLSPStream(ctx, m)
+	case "lsp", "dap":
+		s.startTool(m)
 		return
-	case "lsp/write":
-		s.writeLSP(m)
-		return
-	case "dap":
-		s.startDAPStream(ctx, m)
-		return
-	case "dap/write":
-		s.writeDAP(m)
+	case "lsp/write", "dap/write":
+		s.writeTool(m)
 		return
 	case "dap/tcp":
 		s.dialDAPStream(ctx, m)

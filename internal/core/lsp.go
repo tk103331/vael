@@ -8,131 +8,13 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
-	"sync"
 
 	"vael/internal/proc"
 )
 
-// A language server is a program a project brings, speaking LSP on its
-// standard input and output. The core does not speak the protocol: it runs
-// the program where the files are, and hands the editor its pipes, so that
-// a server of a remote project runs on the remote machine, as the files
-// do, and the editor speaks to it over the same connection as everything
-// else.
-
-// lspProcess is a language server the core runs, and the pipes of it.
-type lspProcess struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	// output is what the server prints, a chunk at a time.
-	output chan []byte
-
-	mu     sync.Mutex
-	stderr []string
-	closed bool
-}
-
-// startLSP runs a language server in a directory, and starts reading what
-// it prints. The command is run by the shell, so that it may set the
-// environment of the server, as a task's command may.
-func startLSP(ctx context.Context, dir, command string, args []string) (*lspProcess, error) {
-	line := strings.Join(append([]string{command}, args...), " ")
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/c", line)
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", line)
-	}
-	cmd.Dir = dir
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	// The server and what it starts go away with the core.
-	proc.SetGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	server := &lspProcess{cmd: cmd, stdin: stdin, output: make(chan []byte, 32)}
-	go server.read(stdout)
-	go server.readErrors(stderr)
-	return server, nil
-}
-
-// read reads what the server prints, and passes it on as it comes.
-func (p *lspProcess) read(r io.Reader) {
-	defer close(p.output)
-	buffer := make([]byte, 32<<10)
-	for {
-		n, err := r.Read(buffer)
-		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buffer[:n])
-			p.output <- chunk
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// readErrors keeps what the server said on its errors, for when it dies.
-func (p *lspProcess) readErrors(r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 16<<10), 256<<10)
-	for scanner.Scan() {
-		p.mu.Lock()
-		p.stderr = append(p.stderr, scanner.Text())
-		if len(p.stderr) > 40 {
-			p.stderr = p.stderr[1:]
-		}
-		p.mu.Unlock()
-	}
-}
-
-// write sends the editor's words to the server.
-func (p *lspProcess) write(data string) error {
-	p.mu.Lock()
-	closed := p.closed
-	p.mu.Unlock()
-	if closed {
-		return io.ErrClosedPipe
-	}
-	_, err := io.WriteString(p.stdin, data)
-	return err
-}
-
-// errors is what the server said on its errors, in one line.
-func (p *lspProcess) errors() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return strings.Join(p.stderr, "\n")
-}
-
-// stop ends the server.
-func (p *lspProcess) stop() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	p.closed = true
-	p.mu.Unlock()
-	_ = p.stdin.Close()
-	proc.KillGroup(p.cmd)
-}
-
-// startLSPStream runs a language server for the client, and tells it the
-// stream its output comes on, as a task's output does.
-func (s *Server) startLSPStream(ctx context.Context, m Message) {
+// LSP and DAP are opaque byte streams to the core. Keep the protocol on
+// the subscription so a write can never reach a different kind of tool.
+func (s *Server) startTool(m Message) {
 	var p struct {
 		Root string   `json:"root"`
 		Text string   `json:"text"`
@@ -143,46 +25,117 @@ func (s *Server) startLSPStream(ctx context.Context, m Message) {
 		return
 	}
 	if strings.TrimSpace(p.Text) == "" {
-		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeInvalid, Message: "请输入语言服务器的命令"}})
+		message := "请输入语言服务器的命令"
+		if m.Method == "dap" {
+			message = "请输入调试适配器的命令"
+		}
+		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeInvalid, Message: message}})
 		return
 	}
-	// The server lasts as long as the client keeps the stream, not as
-	// long as the request that began it.
-	serverCtx, cancel := context.WithCancel(s.ctx)
-	server, err := startLSP(serverCtx, p.Root, p.Text, p.Args)
-	if err != nil {
+	ctx, cancel := context.WithCancel(s.ctx)
+	fail := func(err error) {
 		cancel()
 		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeInternal, Message: err.Error()}})
+	}
+	line := strings.Join(append([]string{p.Text}, p.Args...), " ")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd", "/c", line)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", line)
+	}
+	cmd.Dir = p.Root
+	proc.SetGroup(cmd)
+	cmd.Cancel = func() error { proc.KillGroup(cmd); return nil }
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		fail(err)
 		return
 	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		fail(err)
+		return
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		stdin.Close()
+		stdout.Close()
+		fail(err)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		fail(err)
+		return
+	}
+	// Drain both pipes before Wait. Only this goroutine reaps the process.
+	log := make(chan string, 1)
+	go func() { log <- toolLog(stderr, m.Method) }()
+	s.relayTool(m.ID, m.Method, stdin, stdout, cancel, func() string {
+		text := <-log
+		_ = cmd.Wait()
+		return text
+	})
+}
+
+func toolLog(r io.Reader, protocol string) string {
+	limit := 40
+	if protocol == "dap" {
+		limit = 6
+	}
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 16<<10), 256<<10)
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+		if len(lines) > limit {
+			lines = lines[1:]
+		}
+	}
+	if scanner.Err() != nil {
+		_, _ = io.Copy(io.Discard, r)
+	}
+	text := strings.Join(lines, "\n")
+	if protocol == "dap" {
+		return strings.TrimSpace(text)
+	}
+	return text
+}
+
+func (s *Server) relayTool(request uint64, protocol string, input io.Writer, output io.Reader, cancel context.CancelFunc, wait func() string) {
 	s.mu.Lock()
 	s.nextStream++
 	id := s.nextStream
-	s.streams[id] = &serverStream{id: id, cancel: func() { server.stop(); cancel() }}
-	if s.lsps == nil {
-		s.lsps = map[uint64]*lspProcess{}
-	}
-	s.lsps[id] = server
+	s.streams[id] = &serverStream{id: id, cancel: cancel, protocol: protocol, input: input}
 	s.mu.Unlock()
 	result, _ := json.Marshal(map[string]uint64{"stream": id})
-	s.write(Message{Kind: KindResponse, ID: m.ID, Result: result})
+	s.write(Message{Kind: KindResponse, ID: request, Result: result})
 	go func() {
-		defer func() {
-			s.mu.Lock()
-			delete(s.lsps, id)
-			s.mu.Unlock()
-		}()
-		for chunk := range server.output {
-			payload, _ := json.Marshal(map[string]string{"data": string(chunk)})
-			s.notify(id, "lsp/output", json.RawMessage(payload))
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := output.Read(buffer)
+			if n > 0 {
+				s.notify(id, protocol+"/output", map[string]string{"data": string(buffer[:n])})
+			}
+			if err != nil {
+				break
+			}
 		}
-		payload, _ := json.Marshal(map[string]string{"log": server.errors()})
-		s.notify(id, "lsp/exit", json.RawMessage(payload))
+		s.mu.Lock()
+		delete(s.streams, id)
+		s.mu.Unlock()
+		// EOF ends the protocol even if the tool still holds stderr open.
+		cancel()
+		text := ""
+		if wait != nil {
+			text = wait()
+		}
+		s.notify(id, protocol+"/exit", map[string]string{"log": text})
 	}()
 }
 
-// writeLSP passes what the editor wrote to a language server.
-func (s *Server) writeLSP(m Message) {
+func (s *Server) writeTool(m Message) {
 	var p struct {
 		Stream uint64 `json:"stream"`
 		Text   string `json:"text"`
@@ -192,13 +145,18 @@ func (s *Server) writeLSP(m Message) {
 		return
 	}
 	s.mu.Lock()
-	server := s.lsps[p.Stream]
+	stream := s.streams[p.Stream]
 	s.mu.Unlock()
-	if server == nil {
-		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeNotFound, Message: "语言服务器已结束"}})
+	protocol := strings.TrimSuffix(m.Method, "/write")
+	if stream == nil || stream.protocol != protocol || stream.input == nil {
+		message := "语言服务器已结束"
+		if protocol == "dap" {
+			message = "调试会话已结束"
+		}
+		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeNotFound, Message: message}})
 		return
 	}
-	if err := server.write(p.Text); err != nil {
+	if _, err := io.WriteString(stream.input, p.Text); err != nil {
 		s.write(Message{Kind: KindError, ID: m.ID, Error: &Error{Code: CodeInternal, Message: err.Error()}})
 		return
 	}

@@ -58,8 +58,6 @@ func (s *Server) stopWatch(m Message) {
 	s.mu.Lock()
 	stream := s.streams[p.Stream]
 	delete(s.streams, p.Stream)
-	delete(s.lsps, p.Stream)
-	delete(s.daps, p.Stream)
 	delete(s.forwards, p.Stream)
 	s.mu.Unlock()
 	if stream != nil {
