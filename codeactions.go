@@ -199,12 +199,8 @@ func (a *app) lspEncodingOf(path string) string {
 	if server == nil {
 		return "utf-16"
 	}
-	if session := a.lsps[server.Language]; session != nil {
-		session.mu.Lock()
-		defer session.mu.Unlock()
-		if session.encoding != "" {
-			return session.encoding
-		}
+	if session := a.lsps[server.Language]; session != nil && session.encoding != "" {
+		return session.encoding
 	}
 	return "utf-16"
 }

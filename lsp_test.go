@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -231,6 +233,122 @@ func pumpTexts(t *testing.T, queue chan func(), tt *ui.Tester, text string) bool
 		time.Sleep(10 * time.Millisecond)
 	}
 	return false
+}
+
+// Keep the read side alive independently of write failures.
+type testLSPStream struct {
+	core.Streaming
+	messages chan core.Message
+	writeErr error
+}
+
+func (s *testLSPStream) Subscribe(context.Context, string, any) (core.Subscription, error) {
+	return s, nil
+}
+func (s *testLSPStream) Call(context.Context, string, any, any) error { return s.writeErr }
+func (s *testLSPStream) Messages() <-chan core.Message                { return s.messages }
+func (s *testLSPStream) Stream() uint64                               { return 1 }
+func (s *testLSPStream) Close() error                                 { return nil }
+
+func TestLSPRequestLifetime(t *testing.T) {
+	for _, cause := range []string{"encoding", "write", "exit", "disconnect", "replaced"} {
+		t.Run(cause, func(t *testing.T) {
+			a, q := testDispatchApp(t)
+			stream := &testLSPStream{messages: make(chan core.Message, 1)}
+			if cause != "disconnect" {
+				defer close(stream.messages)
+			}
+			conn, err := core.NewClient(stream).LSP(t.Context(), "", "fake", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &lspSession{language: "go", status: "就绪"}
+			a.lsps[s.language] = s
+			s.wire = newLSPWire(s, conn, a)
+			wire := s.wire
+			var params any
+			if cause == "encoding" {
+				params = make(chan int)
+			}
+			if cause == "write" {
+				stream.writeErr = io.ErrClosedPipe
+			}
+			calls := 0
+			wire.request("textDocument/formatting", params, func(_ json.RawMessage, err error) {
+				calls++
+				if err == nil {
+					t.Error("unexpected success")
+				}
+			})
+			switch cause {
+			case "exit", "disconnect":
+				if cause == "exit" {
+					stream.messages <- core.Message{Method: "lsp/exit", Params: json.RawMessage(`{"log":"stopped"}`)}
+				} else {
+					close(stream.messages)
+				}
+				pumpUntil(t, q, func() bool { return s.status == "已停止" })
+				if s.wire != nil || (cause == "exit" && s.err != "stopped") {
+					t.Error("dead connection retained or exit log lost")
+				}
+			case "write":
+				pumpUntil(t, q, func() bool { return s.status == "错误" || calls > 0 })
+			case "replaced":
+				wire.dispatch([]byte(`{"id":1,"result":[]}`))
+				wire.dispatch([]byte(`{"method":"window/showMessage","params":{"message":"stale"}}`))
+				a.stopLSP()
+				a.lsps[s.language] = &lspSession{language: s.language}
+			}
+			wire.dispatch([]byte(`{"id":1,"result":[]}`))
+			drained := false
+			a.update(func() { drained = true })
+			pumpUntil(t, q, func() bool { return drained })
+			want := 1
+			if cause == "replaced" {
+				want = 0
+			}
+			if calls != want || len(wire.waiting) != 0 || strings.Contains(a.message, "stale") {
+				t.Fatalf("callbacks=%d pending=%d message=%q", calls, len(wire.waiting), a.message)
+			}
+		})
+	}
+}
+
+func TestLSPSyncOncePerEdit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := make(chan func(), 64)
+		goPlugin := &plugin{}
+		goPlugin.manifest.Contributes.LanguageServers = []workspace.PluginLanguageServer{{Language: "go", Extensions: []string{".go"}}}
+		a := &app{plugins: []*plugin{goPlugin}, dispatch: func(fn func()) { queue <- fn }}
+		a.lspSet.Languages = map[string]lspSetting{"go": {Enabled: true}}
+		buf := editor.NewBuffer("package main")
+		tab := &fileTab{path: "main.go", state: &editor.State{Buffer: buf}}
+		doc := &lspDoc{version: 1}
+		s := &lspSession{language: "go", docs: map[string]*lspDoc{tab.path: doc}}
+		a.lsps = map[string]*lspSession{"go": s}
+		conn, err := core.NewClient(&testLSPStream{}).LSP(t.Context(), "", "fake", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.wire = &lspWire{app: a, sess: s, conn: conn}
+		for _, text := range []string{"first edit", "second edit"} {
+			buf.Set(text)
+			for range 20 {
+				a.lspEditor(tab)
+			}
+			time.Sleep(350 * time.Millisecond)
+			synctest.Wait()
+			if len(queue) != 1 {
+				t.Errorf("20 redraws queued %d callbacks", len(queue))
+			}
+			for len(queue) > 0 {
+				(<-queue)()
+			}
+		}
+		if doc.version != 3 {
+			t.Fatalf("two edits advanced LSP version from 1 to %d", doc.version)
+		}
+	})
 }
 
 func TestTheLanguageServerAnswersTheEditor(t *testing.T) {

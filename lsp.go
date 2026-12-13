@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -186,13 +185,12 @@ func splitCommand(line string) (string, []string) {
 }
 
 // lspSession is a language server of the project, and the documents of the
-// editor it holds.
+// editor it holds. Only the UI thread changes session and request state.
 type lspSession struct {
 	language string
 	server   lspServer
 	wire     *lspWire
 
-	mu       sync.Mutex
 	status   string // 启动中, 就绪, 错误, 已停止
 	err      string
 	docs     map[string]*lspDoc // by path
@@ -202,13 +200,9 @@ type lspSession struct {
 
 // lspDoc is a document the server has, as the editor last sent it.
 type lspDoc struct {
-	path string
-	uri  string
-	// version is the document's version in LSP, which only grows, and
-	// sent the editor's version it was sent at.
-	version int
-	sent    uint64
-	text    string
+	uri       string
+	version   int    // LSP version, incremented only on didChange
+	scheduled uint64 // latest editor version sent or scheduled for delivery
 }
 
 // lspSessionFor is the session of a language, started when it is not yet.
@@ -239,11 +233,14 @@ func (a *app) lspSessionFor(language string) *lspSession {
 	backend := a.backend
 	go func() {
 		conn, err := backend.LSP(context.Background(), root, command, args)
+		discard := func() {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
 		a.update(func() {
-			if generation != a.generation {
-				if conn != nil {
-					_ = conn.Close()
-				}
+			if generation != a.generation || a.lsps[language] != session {
+				discard()
 				return
 			}
 			if err != nil {
@@ -252,22 +249,18 @@ func (a *app) lspSessionFor(language string) *lspSession {
 			}
 			session.wire = newLSPWire(session, conn, a)
 			session.initialize(root)
-		})
+		}, discard)
 	}()
 	return session
 }
 
 // setStatus says how a server does.
 func (s *lspSession) setStatus(status, problem string) {
-	s.mu.Lock()
 	s.status, s.err = status, problem
-	s.mu.Unlock()
 }
 
 // state says how a server does.
 func (s *lspSession) state() (string, string, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.status, s.err, s.problems
 }
 
@@ -314,9 +307,7 @@ func (s *lspSession) initialize(root string) {
 			PositionEncoding string `json:"positionEncoding"`
 		}
 		_ = json.Unmarshal(result, &answer)
-		s.mu.Lock()
 		s.encoding = answer.PositionEncoding
-		s.mu.Unlock()
 		if s.encoding == "" {
 			s.encoding = "utf-16"
 		}
@@ -324,17 +315,14 @@ func (s *lspSession) initialize(root string) {
 		s.setStatus("就绪", "")
 		// The files that are open were opened before the server was
 		// ready: tell it of them now.
-		a := s.wire.app
-		a.update(func() { a.lspOpenFiles(s) })
+		s.wire.app.lspOpenFiles(s)
 	})
 }
 
 // didOpen tells the server of a document, as it is now.
 func (s *lspSession) didOpen(path, text string, sent uint64) {
-	s.mu.Lock()
-	doc := &lspDoc{path: path, uri: fileURI(path), version: 1, sent: sent, text: text}
+	doc := &lspDoc{uri: fileURI(path), version: 1, scheduled: sent}
 	s.docs[path] = doc
-	s.mu.Unlock()
 	s.wire.notify("textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{
 			"uri": doc.uri, "languageId": s.language, "version": 1, "text": text,
@@ -345,28 +333,17 @@ func (s *lspSession) didOpen(path, text string, sent uint64) {
 // didChange tells the server of the document as it is now. The whole text
 // is sent: an editor of a few megabytes over a pipe can afford it, and it
 // cannot drift.
-func (s *lspSession) didChange(path, text string, sent uint64) {
-	s.mu.Lock()
-	doc := s.docs[path]
-	if doc == nil {
-		s.mu.Unlock()
-		return
-	}
+func (s *lspSession) didChange(doc *lspDoc, text string) {
 	doc.version++
-	doc.sent, doc.text = sent, text
-	version := doc.version
-	s.mu.Unlock()
 	s.wire.notify("textDocument/didChange", map[string]any{
-		"textDocument":   map[string]any{"uri": doc.uri, "version": version},
+		"textDocument":   map[string]any{"uri": doc.uri, "version": doc.version},
 		"contentChanges": []any{map[string]any{"text": text}},
 	})
 }
 
 // didSave tells the server that a document was saved.
 func (s *lspSession) didSave(path, text string) {
-	s.mu.Lock()
 	doc := s.docs[path]
-	s.mu.Unlock()
 	if doc == nil {
 		return
 	}
@@ -378,10 +355,8 @@ func (s *lspSession) didSave(path, text string) {
 
 // didClose tells the server that a document is gone.
 func (s *lspSession) didClose(path string) {
-	s.mu.Lock()
 	doc := s.docs[path]
 	delete(s.docs, path)
-	s.mu.Unlock()
 	if doc == nil {
 		return
 	}
@@ -390,22 +365,15 @@ func (s *lspSession) didClose(path string) {
 	})
 }
 
-// docSent is the editor's version of a document the server has, and
-// whether it has it at all.
-func (s *lspSession) docSent(path string) (uint64, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if doc := s.docs[path]; doc != nil {
-		return doc.sent, true
-	}
-	return 0, false
-}
-
-// stop ends the session.
+// Explicit shutdown detaches callbacks from the project being closed.
 func (s *lspSession) stop() {
-	if s.wire != nil {
-		_ = s.wire.conn.Close()
+	if w := s.wire; w != nil {
+		s.wire = nil
+		w.waiting = nil
+		// Releasing the remote subscription can wait for a network reply.
+		go w.conn.Close()
 	}
+	s.docs = nil
 	s.setStatus("已停止", "")
 }
 
@@ -417,7 +385,6 @@ type lspWire struct {
 	conn *core.LSP
 	sess *lspSession
 
-	mu      sync.Mutex
 	nextID  int
 	waiting map[int]func(json.RawMessage, error)
 }
@@ -431,8 +398,11 @@ func newLSPWire(session *lspSession, conn *core.LSP, app *app) *lspWire {
 // read reads the messages of the server, a frame at a time.
 func (w *lspWire) read() {
 	var frames toolFrames
-	messages := w.conn.Messages()
-	for message := range messages {
+	var exit struct {
+		Log string `json:"log"`
+	}
+read:
+	for message := range w.conn.Messages() {
 		switch message.Method {
 		case "lsp/output":
 			var payload struct {
@@ -443,17 +413,34 @@ func (w *lspWire) read() {
 			}
 			frames.feed(payload.Data, w.dispatch)
 		case "lsp/exit":
-			var payload struct {
-				Log string `json:"log"`
-			}
-			_ = json.Unmarshal(message.Params, &payload)
-			w.app.update(func() {
-				w.sess.setStatus("已停止", strings.TrimSpace(payload.Log))
-			})
-			return
+			_ = json.Unmarshal(message.Params, &exit)
+			break read
 		}
 	}
-	w.app.update(func() { w.sess.setStatus("已停止", "") })
+	w.update(func() {
+		err := fmt.Errorf("语言服务器已停止")
+		for id := range w.waiting {
+			w.finish(id, nil, err)
+		}
+		w.sess.stop()
+		w.sess.err = strings.TrimSpace(exit.Log)
+	})
+}
+
+// A server can be replaced while the UI has its answers queued.
+func (w *lspWire) update(fn func()) {
+	w.app.update(func() {
+		if w.sess.wire == w {
+			fn()
+		}
+	})
+}
+
+func (w *lspWire) finish(id int, result json.RawMessage, err error) {
+	if done := w.waiting[id]; done != nil {
+		delete(w.waiting, id)
+		done(result, err)
+	}
 }
 
 // dispatch gives an answer to the request that waits for it, and everything
@@ -472,18 +459,13 @@ func (w *lspWire) dispatch(data []byte) {
 		return
 	}
 	if message.Method == "" && message.ID != nil {
-		w.mu.Lock()
-		done := w.waiting[*message.ID]
-		delete(w.waiting, *message.ID)
-		w.mu.Unlock()
-		if done == nil {
-			return
-		}
-		if message.Error != nil {
-			done(nil, fmt.Errorf("%s", message.Error.Message))
-			return
-		}
-		done(message.Result, nil)
+		w.update(func() {
+			var err error
+			if message.Error != nil {
+				err = fmt.Errorf("%s", message.Error.Message)
+			}
+			w.finish(*message.ID, message.Result, err)
+		})
 		return
 	}
 	if message.ID != nil {
@@ -503,7 +485,7 @@ func (w *lspWire) dispatch(data []byte) {
 		}
 		return
 	}
-	w.app.update(func() {
+	w.update(func() {
 		switch message.Method {
 		case "textDocument/publishDiagnostics":
 			w.diagnostics(message.Params)
@@ -518,65 +500,56 @@ func (w *lspWire) dispatch(data []byte) {
 	})
 }
 
-// request sends a request and gives the answer to onAnswer, which runs on
-// the editor's thread.
+// request registers the callback on the UI thread. Notifications and
+// replies do not allocate a request ID or a pending callback.
 func (w *lspWire) request(method string, params any, onAnswer func(json.RawMessage, error)) {
-	w.mu.Lock()
-	w.nextID++
-	id := w.nextID
-	w.waiting[id] = func(result json.RawMessage, err error) {
-		w.app.update(func() { onAnswer(result, err) })
-	}
-	w.mu.Unlock()
-	message := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	message := map[string]any{"method": method}
 	if params != nil {
 		message["params"] = params
 	}
+	w.write(message, onAnswer)
+}
+
+func (w *lspWire) notify(method string, params any) {
+	w.request(method, params, nil)
+}
+
+func (w *lspWire) reply(id int, result any) {
+	w.write(map[string]any{"id": id, "result": result}, nil)
+}
+
+func (w *lspWire) replyError(id, code int, message string) {
+	w.write(map[string]any{"id": id, "error": map[string]any{"code": code, "message": message}}, nil)
+}
+
+func (w *lspWire) write(message map[string]any, onAnswer func(json.RawMessage, error)) {
+	message["jsonrpc"] = "2.0"
+	var id int
+	if onAnswer != nil {
+		w.nextID++
+		id = w.nextID
+		message["id"] = id
+	}
 	data, err := json.Marshal(message)
 	if err != nil {
+		if onAnswer != nil {
+			onAnswer(nil, err)
+		}
 		return
 	}
+	if onAnswer != nil {
+		w.waiting[id] = onAnswer
+	}
 	go func() {
-		if err := w.conn.Write(context.Background(), frame(data)); err != nil {
-			w.app.update(func() {
-				w.sess.setStatus("错误", err.Error())
+		if err := w.conn.Write(context.Background(), frame(data)); err != nil && onAnswer != nil {
+			w.update(func() {
+				if w.waiting[id] != nil {
+					w.sess.setStatus("错误", err.Error())
+					w.finish(id, nil, err)
+				}
 			})
 		}
 	}()
-}
-
-// notify sends a notification, which no answer comes for.
-func (w *lspWire) notify(method string, params any) {
-	message := map[string]any{"jsonrpc": "2.0", "method": method}
-	if params != nil {
-		message["params"] = params
-	}
-	data, err := json.Marshal(message)
-	if err != nil {
-		return
-	}
-	go func() { _ = w.conn.Write(context.Background(), frame(data)) }()
-}
-
-// reply answers a request of the server.
-func (w *lspWire) reply(id int, result any) {
-	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
-	if err != nil {
-		return
-	}
-	go func() { _ = w.conn.Write(context.Background(), frame(data)) }()
-}
-
-// replyError answers a request of the server that the editor cannot do.
-func (w *lspWire) replyError(id, code int, message string) {
-	data, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id,
-		"error": map[string]any{"code": code, "message": message},
-	})
-	if err != nil {
-		return
-	}
-	go func() { _ = w.conn.Write(context.Background(), frame(data)) }()
 }
 
 // fileURI is the URI of a file, as LSP names it.
@@ -626,12 +599,6 @@ func percentDecode(s string) string {
 		out.WriteByte(s[i])
 	}
 	return out.String()
-}
-
-// normalizeURI is the URI of a file, without what the editors of two
-// machines write differently.
-func normalizeURI(uri string) string {
-	return fileURI(filePath(uri))
 }
 
 // languageOf is the language of a file, for a server.
@@ -776,9 +743,7 @@ func (w *lspWire) diagnostics(params json.RawMessage) {
 		})
 	}
 	tab.state.SetDiagnostics(tab.state.Buffer.Version(), found)
-	w.sess.mu.Lock()
 	w.sess.problems = len(found)
-	w.sess.mu.Unlock()
 }
 
 // tabOf is the tab of a path that is open.
@@ -819,17 +784,16 @@ func (a *app) lspSync(tab *fileTab) {
 	if session == nil {
 		return
 	}
-	if _, ok := session.docSent(tab.path); !ok {
-		return
-	}
+	doc := session.docs[tab.path]
 	stamp := tab.state.Buffer.Version()
-	if sent, _ := session.docSent(tab.path); sent >= stamp {
+	if doc == nil || doc.scheduled >= stamp {
 		return
 	}
+	doc.scheduled = stamp
 	path := tab.path
 	time.AfterFunc(350*time.Millisecond, func() {
 		a.update(func() {
-			if tab.state == nil {
+			if tab.state == nil || session.docs[path] != doc {
 				return
 			}
 			if tab.state.Buffer.Version() != stamp {
@@ -837,7 +801,7 @@ func (a *app) lspSync(tab *fileTab) {
 				// and the change that came will sync it.
 				return
 			}
-			session.didChange(path, tab.state.Buffer.String(), stamp)
+			session.didChange(doc, tab.state.Buffer.String())
 		})
 	})
 }
@@ -1235,8 +1199,6 @@ func (a *app) stopLSP() {
 	a.lsps = map[string]*lspSession{}
 }
 
-var _ = normalizeURI
-
 // lspDidOpen tells the language server of a file that it is open, and
 // starts the server the first time a file of its language is.
 func (a *app) lspDidOpen(tab *fileTab) {
@@ -1269,7 +1231,7 @@ func (a *app) lspDidSave(tab *fileTab, text string) {
 		return
 	}
 	if session := a.lsps[server.Language]; session != nil && session.wire != nil {
-		if _, ok := session.docSent(tab.path); !ok {
+		if session.docs[tab.path] == nil {
 			session.didOpen(tab.path, text, tab.state.Buffer.Version())
 		}
 		session.didSave(tab.path, text)
