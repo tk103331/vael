@@ -43,6 +43,10 @@ func TestTheAgentOpensAChildSession(t *testing.T) {
 
 	// The child session has no box of its own: the main agent drives it.
 	a.chatSelect(a.chatIndexOf(child))
+	a.ensureAgentStarted()
+	if child.rt.starting || child.rt.conn != nil {
+		t.Fatal("opening the panel started a separate process for the child")
+	}
 	a.rightPanel, a.rightSection = true, "agent"
 	tt := ui.NewTester(a.view, 1280, 840)
 	tt.Frame()

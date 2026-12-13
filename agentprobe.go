@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
-	"os/exec"
 	"time"
 
 	"vael/internal/core"
@@ -71,23 +71,12 @@ func (a *app) probeAgent(name string) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	copy := *agent
+	command, env := agent.Command, maps.Clone(agent.Env)
 	connection := a.connection
 	go func() {
 		ctx, cancel := context.WithTimeout(procCtx, 25*time.Second)
 		defer cancel()
-		handler := func(message acpMessage) {}
-		var conn *acpConn
-		var err error
-		if connection != nil {
-			var process core.Command
-			process, err = connection.AgentCommand(copy.Command, copy.Env)
-			if err == nil {
-				conn, err = startACPProcess(procCtx, exec.CommandContext(procCtx, process.Program, process.Args...), handler)
-			}
-		} else {
-			conn, err = startACP(procCtx, copy.Command, copy.Env, handler)
-		}
+		conn, err := startACP(procCtx, connection, command, env, nil)
 		if err != nil {
 			procCancel()
 			a.update(func() { a.finishAgentProbe(name, probe, err) })
@@ -241,12 +230,4 @@ func agentDefaultBool(value any) (bool, bool) {
 		}
 	}
 	return false, false
-}
-
-// agentDefaults returns what the settings chose for the Agent of a name.
-func (a *app) agentDefaults(name string) map[string]any {
-	if agent := a.agents.Chosen(name); agent != nil {
-		return agent.Defaults
-	}
-	return nil
 }

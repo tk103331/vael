@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"vael/internal/core"
 	"vael/internal/proc"
 )
 
@@ -501,21 +502,24 @@ func agentLoginPath() string {
 	return ""
 }
 
-// startACP runs an agent, and starts reading what it says.
-func startACP(ctx context.Context, command string, env map[string]string, handler func(acpMessage)) (*acpConn, error) {
+// startACP launches a fresh process for either a conversation or a probe.
+// Only local processes inherit the editor's interactive shell paths.
+func startACP(ctx context.Context, connection *core.Connection, command string, env map[string]string, handler func(acpMessage)) (*acpConn, error) {
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/c", command)
+	if connection != nil {
+		process, err := connection.AgentCommand(command, env)
+		if err != nil {
+			return nil, err
+		}
+		cmd = exec.CommandContext(ctx, process.Program, process.Args...)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(ctx, "cmd", "/c", command)
+		} else {
+			cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		}
+		cmd.Env = agentStartEnv(env)
 	}
-	// The environment is the editor's, what the registry asks of it, and
-	// the package-manager paths from the user's interactive shell.
-	cmd.Env = agentStartEnv(env)
-	return startACPProcess(ctx, cmd, handler)
-}
-
-func startACPProcess(ctx context.Context, cmd *exec.Cmd, handler func(acpMessage)) (*acpConn, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

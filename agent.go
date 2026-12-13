@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -83,37 +82,36 @@ func (a *app) saveAgents() {
 // strictly, and the conversation matters more than the extra tools.
 func newAgentSession(ctx context.Context, conn *acpConn, cwd string, mcpServers []any) (acpSession, bool, error) {
 	var session acpSession
-	err := conn.call(ctx, "session/new", map[string]any{
-		"cwd": cwd, "mcpServers": mcpServers,
-	}, &session)
-	if err == nil || len(mcpServers) == 0 {
-		return session, false, err
+	params := map[string]any{"cwd": cwd, "mcpServers": mcpServers}
+	err := conn.call(ctx, "session/new", params, &session)
+	withoutTools := err != nil && len(mcpServers) > 0
+	if withoutTools {
+		params["mcpServers"] = []any{}
+		session = acpSession{}
+		if retry := conn.call(ctx, "session/new", params, &session); retry != nil {
+			return acpSession{}, false, err
+		}
+	} else if err != nil {
+		return acpSession{}, false, err
 	}
-	if retry := conn.call(ctx, "session/new", map[string]any{
-		"cwd": cwd, "mcpServers": []any{},
-	}, &session); retry == nil {
-		return session, true, nil
+	if strings.TrimSpace(session.SessionID) == "" {
+		return acpSession{}, false, fmt.Errorf("Agent 未返回会话 ID")
 	}
-	return session, false, err
+	return session, withoutTools, nil
 }
 
 // startAgent runs the agent a conversation belongs to, and makes a session
 // of it in the project. Each conversation has its own ACP instance.
 func (a *app) startAgent() {
-	if a.chat.rt.conn != nil || a.chat.rt.starting {
+	tab := a.chatActive()
+	if tab.subagent || tab.rt.conn != nil || tab.rt.starting {
 		return
 	}
-	a.chat.rt.failed = false
-	a.ensureChats()
-	tab := a.chatActive()
+	tab.rt.failed = false
 	name := tab.agent
 	if name == "" {
 		name = a.chosenAgentName()
 		tab.agent = name
-	}
-	if name == "" {
-		a.chat.state.status = "没有可用的 Agent"
-		return
 	}
 	chosen := a.agentByName(name)
 	if chosen == nil {
@@ -126,7 +124,6 @@ func (a *app) startAgent() {
 	run := a.chat.rt.run
 	ctx, cancel := context.WithCancel(context.Background())
 	a.chat.rt.cancel = cancel
-	a.chat.rt.conn = nil
 	restore := tab.state.session != ""
 	a.resetAgentUsage()
 	a.chat.state.status = "启动中…"
@@ -142,23 +139,24 @@ func (a *app) startAgent() {
 	}
 	connection := a.connection
 	go func() {
+		fail := func(status, detail string) {
+			cancel()
+			a.update(func() {
+				if tab.rt.run != run || a.chatIndexOf(tab) < 0 {
+					return
+				}
+				tab.rt.starting, tab.rt.failed, tab.rt.cancel = false, true, nil
+				tab.state.status = status
+				tab.state.lines = append(tab.state.lines, agentLine{Kind: "error", Text: detail})
+			})
+		}
 		cwd := projectRoot
 		if tab.isolated {
 			if worktreePath == "" {
 				var worktreeErr error
 				worktreePath, worktreeBranch, worktreeBase, worktreeErr = createAgentWorktree(ctx, worktreeBackend, projectRoot, tab.id)
 				if worktreeErr != nil {
-					a.update(func() {
-						a.chatWithTab(tab, func() {
-							if run != a.chat.rt.run {
-								return
-							}
-							a.chat.rt.starting, a.chat.state.status, a.chat.rt.cancel = false, "worktree 创建失败", nil
-							a.chat.rt.failed = true
-							a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: worktreeErr.Error()})
-						})
-					})
-					cancel()
+					fail("worktree 创建失败", worktreeErr.Error())
 					return
 				}
 			}
@@ -174,31 +172,9 @@ func (a *app) startAgent() {
 			})
 		}
 		handler := func(message acpMessage) { a.incomingAgent(tab, run, message) }
-		var conn *acpConn
-		var err error
-		if connection != nil {
-			var process core.Command
-			process, err = connection.AgentCommand(command, env)
-			if err == nil {
-				conn, err = startACPProcess(ctx, exec.CommandContext(ctx, process.Program, process.Args...), handler)
-			}
-		} else {
-			conn, err = startACP(ctx, command, env, handler)
-		}
+		conn, err := startACP(ctx, connection, command, env, handler)
 		if err != nil {
-			a.update(func() {
-				a.chatWithTab(tab, func() {
-					if run != a.chat.rt.run {
-						return
-					}
-					a.chat.rt.starting = false
-					a.chat.state.status = "启动失败"
-					a.chat.rt.failed = true
-					a.chat.rt.cancel = nil
-					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: err.Error()})
-					cancel()
-				})
-			})
+			fail("启动失败", err.Error())
 			return
 		}
 		var init acpInitialize
@@ -239,38 +215,28 @@ func (a *app) startAgent() {
 				}
 			}
 			session, withoutTools, err = newAgentSession(ctx, conn, cwd, mcpServers)
-			if err == nil && session.SessionID != "" && len(defaults) > 0 {
+			if err == nil && len(defaults) > 0 {
 				session.ConfigOptions = applyAgentDefaults(ctx, conn, session.SessionID, defaults, session.ConfigOptions)
 			}
 		}
+		if err != nil {
+			detail := err.Error()
+			if words := conn.Errors(); words != "" {
+				detail += "\n" + words
+			}
+			conn.close()
+			fail("连接失败", detail)
+			return
+		}
+		discard := func() { conn.close(); cancel() }
 		a.update(func() {
-			if a.chatIndexOf(tab) < 0 {
-				conn.close()
-				cancel()
+			if tab.rt.run != run || a.chatIndexOf(tab) < 0 {
+				discard()
 				return
 			}
 			a.chatWithTab(tab, func() {
-				if run != a.chat.rt.run {
-					conn.close()
-					return
-				}
-				if err != nil {
-					a.chat.rt.starting = false
-					a.chat.state.status = "连接失败"
-					a.chat.rt.failed = true
-					a.chat.rt.cancel = nil
-					detail := err.Error()
-					if words := conn.Errors(); words != "" {
-						detail += "\n" + words
-					}
-					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: detail})
-					conn.close()
-					cancel()
-					return
-				}
-				a.chat.rt.starting = false
-				a.chat.rt.failed = false
-				a.chat.rt.conn = conn
+				tab.rt.starting = false
+				tab.rt.conn = conn
 				tab.rt.activeName = name
 				tab.rt.canLoad = init.AgentCapabilities.LoadSession
 				tab.rt.canList = init.canListSessions()
@@ -280,21 +246,13 @@ func (a *app) startAgent() {
 					a.loadAgentSession(cwd)
 					return
 				}
-				tab.state.session = session.SessionID
+				tab.state.applySession(session)
 				a.markChatCreated(session.SessionID, name)
 				if tab.worktreePath != "" {
 					meta := a.chatMetaOf(session.SessionID, name)
 					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase
 					a.setChatMeta(session.SessionID, meta, name)
 				}
-				a.chat.state.config = session.ConfigOptions
-				a.chat.state.modes = session.Modes.AvailableModes
-				a.chat.state.modeID = session.Modes.CurrentModeID
-				if session.AvailableCommands != nil {
-					a.chat.state.commands = session.AvailableCommands
-				}
-				a.chat.state.status = "已连接"
-				a.chat.rt.sessionsLoaded = false
 				a.chat.state.lines = append(a.chat.state.lines,
 					agentLine{Kind: "note", Text: name + " 已就绪。在项目 " + shortPath(cwd) + " 中工作。"})
 				if withoutTools {
@@ -304,41 +262,8 @@ func (a *app) startAgent() {
 				}
 				a.flushChatOutbox(tab)
 			})
-		}, conn.close)
+		}, discard)
 	}()
-}
-
-// ensureAgentStarted starts the agent the conversation belongs to, or the
-// configured default and then the first available agent, when the panel
-// opens.
-func (a *app) ensureAgentStarted() {
-	if tab := a.chatActive(); tab != nil && !tab.subagent && tab.agent != "" {
-		a.ensureChatAgent(tab)
-		return
-	}
-	if a.chat.rt.conn != nil || a.chat.rt.starting {
-		return
-	}
-	chosen := a.agents.Chosen(a.agentChosen)
-	if chosen == nil {
-		return
-	}
-	a.agentChosen = chosen.Name
-	a.startAgent()
-}
-
-// startAgentChoice opens a new conversation with an agent type: the
-// running agent is kept when it is the same one, else it is replaced.
-func (a *app) startAgentChoice(name string) {
-	chosen := a.agents.Chosen(name)
-	if chosen == nil {
-		return
-	}
-	a.agentChosen = name
-	a.chatNew()
-	if a.chat.rt.conn == nil && !a.chat.rt.starting {
-		a.startAgent()
-	}
 }
 
 // chosenAgentName is the name of the agent the panel is on.
@@ -401,7 +326,8 @@ func (a *app) agentTypeMenu(c *ui.Context, p palette) {
 			})
 			if b.Clicked() {
 				a.agentNewOpen = false
-				a.startAgentChoice(agent.Name)
+				a.agentChosen = agent.Name
+				a.chatNew()
 			}
 		}
 		ui.Divider(c).Margin(4, 0)
@@ -983,7 +909,7 @@ func (a *app) sendAgentText(text string) {
 		a.markChatActivity(tab)
 		tab.outbox = append(tab.outbox, agentQueued{Text: text, Refs: refs})
 		a.chat.rt.failed = false
-		a.ensureChatAgent(tab)
+		a.ensureAgentStarted()
 		return
 	}
 	if a.chat.state.busy {
@@ -1261,120 +1187,6 @@ func (a *app) agentMenuItem(c *ui.Context, p palette, icon *ui.SVG, text string,
 	}
 }
 
-// restartAgentSession makes a new session of the agent that runs, so that
-// it starts the project afresh.
-func (a *app) restartAgentSession() {
-	if a.chat.rt.conn == nil || a.chat.rt.starting {
-		return
-	}
-	a.ensureChats()
-	tab := a.chatActive()
-	conn, projectRoot := a.chat.rt.conn, a.root
-	backend, defaults := a.backend, maps.Clone(a.agentDefaults(tab.agent))
-	worktreePath, worktreeBranch, worktreeBase := tab.worktreePath, tab.worktreeBranch, tab.worktreeBase
-	connection := a.connection
-	run := a.chat.rt.run
-	a.chat.rt.starting = true
-	a.chat.rt.failed = false
-	a.chat.state.session = ""
-	a.resetAgentUsage()
-	a.chat.state.status = "新建会话中…"
-	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		cwd := projectRoot
-		if tab.isolated {
-			if worktreePath == "" {
-				var worktreeErr error
-				worktreePath, worktreeBranch, worktreeBase, worktreeErr = createAgentWorktree(ctx, backend, projectRoot, tab.id)
-				if worktreeErr != nil {
-					a.update(func() {
-						a.chatWithTab(tab, func() {
-							if run == a.chat.rt.run && a.chat.rt.conn == conn {
-								a.chat.rt.starting = false
-								a.chat.rt.failed = true
-								a.chat.state.status = "worktree 创建失败"
-								a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: worktreeErr.Error()})
-							}
-						})
-					})
-					return
-				}
-			}
-			cwd = worktreePath
-			a.update(func() {
-				if tab.rt.run != run || a.chatIndexOf(tab) < 0 {
-					return
-				}
-				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
-				if a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.refreshWorktrees()
-				}
-			})
-		}
-		mcpServers := []any{}
-		if connection == nil {
-			if executable, executableErr := os.Executable(); executableErr == nil {
-				mcpServers = append(mcpServers, map[string]any{
-					"name": "vael", "command": executable,
-					"args": []string{"--mcp-stdio", "--project", cwd},
-					"env":  map[string]string{},
-				})
-			}
-		}
-		var session acpSession
-		var withoutTools bool
-		session, withoutTools, err := newAgentSession(ctx, conn, cwd, mcpServers)
-		if err == nil && session.SessionID != "" {
-			if len(defaults) > 0 {
-				session.ConfigOptions = applyAgentDefaults(ctx, conn, session.SessionID, defaults, session.ConfigOptions)
-			}
-		}
-		a.update(func() {
-			a.chatWithTab(tab, func() {
-				if run != a.chat.rt.run || a.chat.rt.conn != conn {
-					return
-				}
-				if err != nil {
-					a.chat.rt.starting = false
-					a.chat.rt.failed = true
-					a.chat.state.status = "新建会话失败"
-					a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "error", Text: err.Error()})
-					return
-				}
-				a.chat.rt.starting = false
-				a.chat.rt.failed = false
-				tab.worktreePath, tab.worktreeBranch, tab.worktreeRoot, tab.worktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
-				if worktreePath != "" && a.bottomTab == "git" && a.gitTab == "worktrees" {
-					a.refreshWorktrees()
-				}
-				a.chat.state.session = session.SessionID
-				a.markChatCreated(session.SessionID, tab.agent)
-				if worktreePath != "" {
-					meta := a.chatMetaOf(session.SessionID, tab.agent)
-					meta.WorktreePath, meta.WorktreeBranch, meta.WorktreeRoot, meta.WorktreeBase = worktreePath, worktreeBranch, projectRoot, worktreeBase
-					a.setChatMeta(session.SessionID, meta, tab.agent)
-				}
-				a.chat.state.config = session.ConfigOptions
-				a.chat.state.modes = session.Modes.AvailableModes
-				a.chat.state.modeID = session.Modes.CurrentModeID
-				if session.AvailableCommands != nil {
-					a.chat.state.commands = session.AvailableCommands
-				}
-				a.chat.state.status = "已连接"
-				a.chat.rt.sessionsLoaded = false
-				a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已开始新的会话。"})
-				if withoutTools {
-					a.chat.state.lines = append(a.chat.state.lines, agentLine{
-						Kind: "note", Text: "这个 Agent 不接受编辑器的 MCP 工具，已在不带它的情况下启动。",
-					})
-				}
-				a.flushChatOutbox(tab)
-			})
-		})
-	}()
-}
-
 // forkAgentSession makes a new session from the one the user chose, and
 // opens it in a tab of its own: the conversation before the fork stays as
 // it was.
@@ -1430,13 +1242,7 @@ func (a *app) openForkedChat(parent *chatTab, name string, session acpSession) {
 	updates := parent.rt.forkUpdates
 	parent.rt.forkUpdates = nil
 	state := blankChatState()
-	state.session, state.status = session.SessionID, "已连接"
-	state.config = session.ConfigOptions
-	state.modes = session.Modes.AvailableModes
-	state.modeID = session.Modes.CurrentModeID
-	if session.AvailableCommands != nil {
-		state.commands = session.AvailableCommands
-	}
+	state.applySession(session)
 	state.lines = append(state.lines, agentLine{Kind: "note", Text: "已从「" + name + "」分叉出新会话。"})
 	tab := &chatTab{id: a.nextChatID(), title: "分叉：" + name, agent: parent.agent, parent: parent,
 		updated: time.Now().Format(time.RFC3339), state: state}

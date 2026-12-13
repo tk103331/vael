@@ -164,40 +164,46 @@ func (a *app) selectChatTab(tab *fileTab) {
 	}
 	if i := a.chatIndexOf(tab.chat); i >= 0 {
 		a.chatSelect(i)
+		a.ensureAgentStarted()
 	}
-	a.ensureChatAgent(tab.chat)
 }
 
-// ensureChatAgent runs the agent a conversation belongs to, opening it the
-// moment the conversation is shown rather than making the user press a
-// button first. Every conversation has its own ACP instance, so another
-// one running keeps running.
-func (a *app) ensureChatAgent(tab *chatTab) {
-	if tab == nil || tab.subagent {
+// A child is driven by its parent. Opening the panel or reselecting a tab
+// must neither launch another child process nor retry a failed connection.
+func (a *app) ensureAgentStarted() {
+	tab := a.chatActive()
+	if tab.subagent {
 		return
 	}
 	if tab.agent == "" {
 		tab.agent = a.chosenAgentName()
 	}
-	if a.chatActive() != tab {
-		if i := a.chatIndexOf(tab); i >= 0 {
-			a.chatSelect(i)
+	if tab.agent == "" {
+		return
+	}
+	a.agentChosen = tab.agent
+	if tab.rt.conn == nil {
+		if !tab.rt.failed {
+			a.startAgent()
 		}
-	}
-	if tab.agent != "" {
-		a.agentChosen = tab.agent
-	}
-	if a.chat.rt.conn == nil && !a.chat.rt.starting && !a.chat.rt.failed {
-		a.startAgent()
-		return
-	}
-	if a.chat.rt.conn != nil && a.chat.state.session == "" && !a.chat.rt.starting {
-		a.restartAgentSession()
-		return
-	}
-	if a.chat.rt.conn != nil && a.chat.rt.canList && !a.chat.rt.sessionsLoaded && !a.chat.state.historyLoading {
+	} else if !tab.rt.sessionsLoaded {
 		a.loadAgentSessions()
 	}
+}
+
+// session/load may omit the ID. A commands update can also arrive before
+// the response, so only replace commands when the agent supplies a list.
+func (s *chatState) applySession(session acpSession) {
+	if session.SessionID != "" {
+		s.session = session.SessionID
+	}
+	s.config = session.ConfigOptions
+	s.modes = session.Modes.AvailableModes
+	s.modeID = session.Modes.CurrentModeID
+	if session.AvailableCommands != nil {
+		s.commands = session.AvailableCommands
+	}
+	s.status = "已连接"
 }
 
 func (a *app) chatTitleOf(tab *chatTab) string {

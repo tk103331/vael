@@ -80,6 +80,10 @@ func TestACPAgentHelper(t *testing.T) {
 				},
 			})
 		case "session/new":
+			if os.Getenv("VAEL_ACP_NO_ID") != "" {
+				write(map[string]any{"jsonrpc": "2.0", "id": *message.ID, "result": map[string]any{}})
+				continue
+			}
 			if os.Getenv("VAEL_ACP_FAIL_NEW") != "" {
 				write(map[string]any{
 					"jsonrpc": "2.0", "id": *message.ID,
@@ -485,7 +489,7 @@ func TestACPConnSpeaks(t *testing.T) {
 	defer cancel()
 	updates := make(chan acpUpdate, 4)
 	command := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
-	conn, err := startACP(ctx, command, nil, func(message acpMessage) {
+	conn, err := startACP(ctx, nil, command, nil, func(message acpMessage) {
 		if message.Method != "session/update" {
 			return
 		}
@@ -632,7 +636,7 @@ func TestACPCloseInterruptsBlockedWrite(t *testing.T) {
 func TestACPListSessionsStopsOnRepeatedCursor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := startACP(ctx, "VAEL_ACP_AGENT=1 VAEL_ACP_PAGES=1 "+os.Args[0]+" -test.run=TestACPAgentHelper", nil, nil)
+	conn, err := startACP(ctx, nil, "VAEL_ACP_AGENT=1 VAEL_ACP_PAGES=1 "+os.Args[0]+" -test.run=TestACPAgentHelper", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

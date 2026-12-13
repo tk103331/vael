@@ -241,6 +241,32 @@ func TestAnAgentThatRejectsMCPStartsWithoutIt(t *testing.T) {
 	}
 }
 
+func TestAgentMissingSessionIDKeepsOutboxForRetry(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	a.root = t.TempDir()
+	helper := "VAEL_ACP_AGENT=1 " + os.Args[0] + " -test.run=TestACPAgentHelper"
+	if err := a.agents.Add(workspace.Agent{Name: "Helper", Command: helper, Env: map[string]string{"VAEL_ACP_NO_ID": "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	a.agentChosen = "Helper"
+	a.sendAgentText("排队的消息")
+	tab := a.chatActive()
+	pumpUntil(t, queue, func() bool { return !tab.rt.starting })
+	if !tab.rt.failed || tab.rt.conn != nil || len(tab.outbox) != 1 || len(a.chats) != 0 {
+		t.Fatalf("invalid session accepted: %q, queued=%d", tab.state.status, len(tab.outbox))
+	}
+	a.ensureAgentStarted()
+	if tab.rt.starting {
+		t.Fatal("opening the panel retried a failed session")
+	}
+	a.agentByName("Helper").Env = nil
+	a.startAgent()
+	pumpUntil(t, queue, func() bool { return agentSays(tab.state.lines, "you", "排队的消息") })
+	if tab.state.session != "s1" || len(tab.outbox) != 0 {
+		t.Fatal("explicit retry lost the original message")
+	}
+}
+
 // TestAFailedStartIsNotRetriedByChoosingTheTab covers a start that keeps
 // failing: opening the conversation again shows the error it has instead
 // of starting another ACP instance.
@@ -261,7 +287,7 @@ func TestAFailedStartIsNotRetriedByChoosingTheTab(t *testing.T) {
 			starts++
 		}
 	}
-	a.ensureChatAgent(a.chatActive())
+	a.ensureAgentStarted()
 	if a.chat.rt.starting || a.chat.rt.conn != nil {
 		t.Fatal("choosing the tab started the failed Agent again")
 	}

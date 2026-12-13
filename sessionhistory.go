@@ -390,16 +390,7 @@ func (a *app) loadAgentSession(cwd string) {
 					tab.state.lines = append(tab.state.lines, agentLine{Kind: "error", Text: err.Error()})
 					return
 				}
-				if loaded.SessionID != "" {
-					tab.state.session = loaded.SessionID
-				}
-				a.chat.state.config = loaded.ConfigOptions
-				a.chat.state.modes = loaded.Modes.AvailableModes
-				a.chat.state.modeID = loaded.Modes.CurrentModeID
-				if loaded.AvailableCommands != nil {
-					a.chat.state.commands = loaded.AvailableCommands
-				}
-				a.chat.state.status = "已连接"
+				tab.state.applySession(loaded)
 				a.chat.state.lines = append(a.chat.state.lines, agentLine{Kind: "note", Text: "已加载会话：" + tab.title})
 				a.followAgent()
 				a.flushChatOutbox(tab)
