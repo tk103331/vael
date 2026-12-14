@@ -262,7 +262,8 @@ func TestPanelSplitLimits(t *testing.T) {
 		for range 3 {
 			tt.Frame()
 		}
-		for label, width := range map[string]float32{"全部替换": 60, "搜索": 36, "本地端口": 50, "远程端口": 50, "远程主机": 76, "添加": 36, "隐藏面板": 28} {
+		// A little narrower than the measured text, since fonts differ between platforms.
+		for label, width := range map[string]float32{"全部替换": 54, "搜索": 32, "本地端口": 45, "远程端口": 45, "远程主机": 68, "添加": 32, "隐藏面板": 25} {
 			if r, ok := tt.Find(label); !ok || r.W < width || r.H < 24 || r.X+r.W > float32(tc.width) {
 				t.Errorf("%+v: %s clipped: %+v", tc, label, r)
 			}

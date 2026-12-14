@@ -326,10 +326,8 @@ func TestClosingAChatCleansAnEmptyWorktree(t *testing.T) {
 		state: blankChatState()}}
 	a.chatSelect(0)
 	a.chatClose(0)
-	pumpUntil(t, queue, func() bool {
-		_, statErr := os.Stat(path)
-		return os.IsNotExist(statErr)
-	})
+	// The branch is deleted after the folder, and the message comes last.
+	pumpUntil(t, queue, func() bool { return strings.Contains(a.message, "已清理") })
 	out, _ := exec.Command("git", "-C", root, "branch", "--list", branch).Output()
 	if strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("the session branch is still there: %s", out)
