@@ -15,7 +15,7 @@ import (
 // loadBranches reads the branches of the repository, so that another one can
 // be chosen.
 func (a *app) loadBranches() {
-	if a.repo == nil || a.branchesLoading {
+	if a.disconnected || a.repo == nil || a.branchesLoading {
 		return
 	}
 	a.branchesLoading = true
@@ -29,19 +29,20 @@ func (a *app) loadBranches() {
 		upstream, _ := backend.Git(ctx, root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
 		counts, _ := backend.Git(ctx, root, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
 		a.update(func() {
-			if generation != a.generation {
+			defer cancel()
+			if generation != a.generation || ctx.Err() != nil {
 				return
 			}
 			a.branchesLoading = false
 			a.branchCancel = nil
-			if ctx.Err() != nil {
-				return
-			}
 			a.report(err)
 			if err != nil {
+				if a.branches == nil {
+					a.branches = []string{}
+				}
 				return
 			}
-			a.branches = nil
+			a.branches = []string{}
 			for _, line := range strings.Split(output, "\n") {
 				line = strings.TrimSpace(line)
 				if line != "" {
@@ -66,9 +67,35 @@ func (a *app) loadBranches() {
 	}()
 }
 
+// Staging or discarding a file changes the working tree, but not the refs.
+func (a *app) invalidateGitHistory() {
+	a.resetCommitHistory()
+	if a.branchCancel != nil {
+		a.branchCancel()
+	}
+	a.branchCancel, a.branchesLoading = nil, false
+	a.branches, a.remoteBranches = nil, nil
+	a.upstream, a.branchAhead, a.branchBehind = "", 0, 0
+	if a.logCancel != nil {
+		a.logCancel()
+	}
+	a.logCancel, a.logLoading, a.logLoaded = nil, false, false
+	if a.showBottom && a.bottomTab == "git" && a.gitTab != "worktrees" {
+		a.loadLog()
+	}
+}
+
+func (a *app) resetCommitHistory() {
+	if a.commitCancel != nil {
+		a.commitCancel()
+		a.commitCancel = nil
+	}
+	a.commits, a.commitsLoading, a.commitMore = nil, false, false
+}
+
 // loadCommits reads the commits of the repository, the newest first.
 func (a *app) loadCommits() {
-	if a.repo == nil || a.commitsLoading {
+	if a.disconnected || a.repo == nil || a.commitsLoading {
 		return
 	}
 	a.commitsLoading = true
@@ -80,13 +107,15 @@ func (a *app) loadCommits() {
 	go func() {
 		output, err := backend.Git(ctx, root, "log", "--oneline", "--no-decorate", "-20", fmt.Sprintf("--skip=%d", skip))
 		a.update(func() {
-			if generation != a.generation {
+			defer cancel()
+			if generation != a.generation || ctx.Err() != nil {
 				return
 			}
 			a.commitsLoading = false
 			a.commitCancel = nil
-			if ctx.Err() != nil {
-				return
+			// nil means not requested. Empty repositories must not retry on every frame.
+			if skip == 0 {
+				a.commits = []string{}
 			}
 			a.report(err)
 			if err != nil {
@@ -269,20 +298,20 @@ func (a *app) discardChange(change workspace.Change) {
 	if a.repo == nil {
 		return
 	}
-	root := a.repo.Root
-	a.gitAction(func() error {
+	root, backend, ctx := a.repo.Root, a.backend, a.projectCtx
+	a.runGitAction(func() error {
 		if change.Code == "??" {
-			_, err := a.backend.Git(a.projectCtx, root, "clean", "-f", "--", change.Path)
+			_, err := backend.Git(ctx, root, "clean", "-f", "--", change.Path)
 			return err
 		}
-		_, err := a.backend.Git(a.projectCtx, root, "restore", "--worktree", "--", change.Path)
+		_, err := backend.Git(ctx, root, "restore", "--worktree", "--", change.Path)
 		if err == nil {
 			return nil
 		}
 		// Git before 2.23 has no restore.
-		_, err = a.backend.Git(a.projectCtx, root, "checkout", "--", change.Path)
+		_, err = backend.Git(ctx, root, "checkout", "--", change.Path)
 		return err
-	})
+	}, nil)
 }
 
 // treeColor is the color of a file of the tree by what Git says of it, and

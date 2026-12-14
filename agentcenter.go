@@ -53,15 +53,14 @@ func (a *app) agentSessionListView(c *ui.Context, p palette) {
 			return
 		}
 		ui.Row(c).FillWidth().Padding(6, 6, 2, 6).Children(func() {
-			ui.TextInput(c, &a.chatListQuery).FillWidth().Height(26).Padding(2, 6).
-				Placeholder("搜索会话…").Label("搜索会话")
+			a.panelFilter(c, p, "sessions", &a.chatListQuery, "搜索会话", "搜索会话…")
 		})
 		groups := a.chatGroups()
 		if len(groups) == 0 {
 			ui.Text(c, "没有匹配的会话").FontSize(11).TextColor(p.muted).Padding(10, 8)
 			return
 		}
-		ui.Scroll(c).FillWidth().FillHeight().Children(func() {
+		ui.Scroll(c).Key(a.chatListQuery).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 				for _, group := range groups {
 					ui.Row(c).FillWidth().Height(24).Padding(4, 6, 0, 6).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -310,7 +309,7 @@ func (a *app) chatHistoryRow(c *ui.Context, p palette, item chatListItem) {
 		if agent := a.agentByName(agentName); agent != nil {
 			a.drawAgentIcon(c, *agent, 14, p.accent)
 		} else {
-			ui.Icon(c, a.agentTabLogo(&chatTab{agent: agentName})).Size(14, 14).Shrink(0).TextColor(p.accent)
+			ui.Image(c, a.agentTabLogo(&chatTab{agent: agentName})).Size(14, 14).Shrink(0).TextColor(p.accent)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -322,7 +321,10 @@ func (a *app) chatHistoryRow(c *ui.Context, p palette, item chatListItem) {
 			})
 			detail := agentName
 			if when := sessionWhen(session.UpdatedAt); when != "" {
-				detail += " · " + when
+				if detail != "" {
+					detail += " · "
+				}
+				detail += when
 			}
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, detail).FontSize(9.5).TextColor(p.muted).Grow(1).
@@ -377,7 +379,7 @@ func (a *app) chatListRow(c *ui.Context, p palette, item chatListItem) {
 		if agent := a.agents.Chosen(tab.agent); agent != nil {
 			a.drawAgentIcon(c, *agent, 14, p.accent)
 		} else {
-			ui.Icon(c, a.agentTabLogo(tab)).Size(14, 14).Shrink(0).TextColor(p.accent)
+			ui.Image(c, a.agentTabLogo(tab)).Size(14, 14).Shrink(0).TextColor(p.accent)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -398,18 +400,21 @@ func (a *app) chatListRow(c *ui.Context, p palette, item chatListItem) {
 				detail = a.chosenAgentName()
 			}
 			if when := chatTimeLabel(tab); when != "" {
-				detail += " · " + when
+				if detail != "" {
+					detail += " · "
+				}
+				detail += when
 			}
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, detail).FontSize(9.5).TextColor(p.muted).Grow(1).
 					MinWidth(0).SingleLine().Ellipsis("…")
-				switch chatGroupOf(tab) {
+				switch status := chatGroupOf(tab); status {
 				case "进行中":
 					ui.Text(c, "进行中").FontSize(9).TextColor(p.accent)
 				case "等待输入":
 					ui.Text(c, "等待输入").FontSize(9).TextColor(p.warn)
-				case "已结束":
-					ui.Text(c, "已结束").FontSize(9).TextColor(p.muted)
+				case "已结束", "草稿":
+					ui.Text(c, status).FontSize(9).TextColor(p.muted)
 				}
 			})
 		})
@@ -507,39 +512,41 @@ func (a *app) agentCenterView(c *ui.Context, p palette) {
 // agentCenterStart is a new conversation: only the composer, in the
 // middle, until the user writes the first message.
 func (a *app) agentCenterStart(c *ui.Context, p palette) {
-	ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Padding(18).Children(func() {
-		ui.Column(c).Width(720).Gap(12).Padding(20, 22).Radius(12).
-			Background(p.wash).Border(1, p.edge).Children(func() {
-			ui.Row(c).FillWidth().Gap(11).AlignItems(ui.Center).Children(func() {
-				if agent := a.activeAgent(); agent != nil {
-					a.drawAgentIcon(c, *agent, 26, p.accent)
-				} else {
-					ui.Icon(c, agentIcon).Size(26, 26).TextColor(p.accent)
-				}
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Text(c, "开始新对话").FontSize(15).FontWeight(650).TextColor(p.text)
-					name := a.chosenAgentName()
-					if name == "" {
-						name = "选择一个 Agent"
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Children(func() {
+		ui.Scroll(c).FillWidth().MinHeight(0).Shrink(1).AlignItems(ui.Center).Padding(12).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(720).Gap(10).Padding(16, 12).Radius(12).
+				Background(p.wash).Border(1, p.edge).Children(func() {
+				ui.Row(c).FillWidth().Gap(11).AlignItems(ui.Center).Children(func() {
+					if agent := a.activeAgent(); agent != nil {
+						a.drawAgentIcon(c, *agent, 26, p.accent)
+					} else {
+						ui.Icon(c, agentIcon).Size(26, 26).TextColor(p.accent)
 					}
-					detail := name + " · " + a.chat.state.status
-					if a.chat.state.status == "" {
-						detail = name
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, "开始新对话").SingleLine().Ellipsis("…").FontSize(15).FontWeight(650).TextColor(p.text)
+						name := a.chosenAgentName()
+						if name == "" {
+							name = "选择一个 Agent"
+						}
+						detail := name + " · " + a.chat.state.status
+						if a.chat.state.status == "" {
+							detail = name
+						}
+						ui.Text(c, detail).FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…").Tooltip(detail)
+					})
+					if a.chat.rt.conn == nil && !a.chat.rt.starting && !a.chatActive().subagent {
+						if quiet(c, "启动 Agent", false, p) {
+							a.startAgent()
+						}
 					}
-					ui.Text(c, detail).FontSize(10.5).TextColor(p.muted)
 				})
-				if a.chat.rt.conn == nil && !a.chat.rt.starting && !a.chatActive().subagent {
-					if quiet(c, "启动 Agent", false, p) {
-						a.startAgent()
-					}
+				if line := a.lastAgentError(); line != "" {
+					summary := ui.Text(c, firstLine(line, 140)).FontSize(10).TextColor(p.danger).
+						SingleLine().Ellipsis("…")
+					summary.Tooltip(line)
 				}
+				a.agentComposer(c, p)
 			})
-			if line := a.lastAgentError(); line != "" {
-				summary := ui.Text(c, firstLine(line, 140)).FontSize(10).TextColor(p.danger).
-					SingleLine().Ellipsis("…")
-				summary.Tooltip(line)
-			}
-			a.agentComposer(c, p)
 		})
 	})
 }

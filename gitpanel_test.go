@@ -32,6 +32,33 @@ func TestGitChangeStatusUsesTheSectionColumn(t *testing.T) {
 	}
 }
 
+func TestCompactCommitActions(t *testing.T) {
+	a, _ := testDispatchApp(t)
+	a.root, a.section, a.rightPanel = t.TempDir(), "commit", true
+	a.repo = &workspace.Repository{Root: a.root, Branch: "feature/a-long-branch-name", Changes: []workspace.Change{
+		{Code: "UU", Path: "internal/services/main.go"},
+		{Code: " M", Path: "internal/services/store.go"},
+	}}
+	a.branches = []string{a.repo.Branch}
+	a.commits = []string{"1234567 first"}
+	a.gitOperation, a.commitMore = "rebase", true
+	tt := ui.NewTester(a.view, 640, 480)
+	tt.Frame()
+	tt.Frame()
+	for _, label := range []string{"推送", "拉取", "从所有远端获取", "继续", "跳过当前提交", "中止", "加载更多", "变更文件列表"} {
+		if r, ok := tt.Find(label); !ok || r.W < 20 || r.H < 20 {
+			t.Errorf("%s clipped: %+v", label, r)
+		}
+	}
+	changes, _ := tt.Find("变更文件列表")
+	tt.Scroll(changes.X+12, changes.Y+10, 0, 500)
+	tt.Frame()
+	if err := tt.Click("放弃更改 internal/services/store.go"); err != nil || a.confirm == nil {
+		t.Fatalf("discard should open confirmation after scrolling: %v", err)
+	}
+
+}
+
 func TestCommitPanelHasCompactHistoryAndDraggableSplit(t *testing.T) {
 	a := newApp()
 	defer a.shutdown()

@@ -58,31 +58,6 @@ func (a *app) debugGutterClick(tab *fileTab, line int) {
 	a.toggleBreakpoint(tab.path, line)
 }
 
-// debugOpenFrame shows the file of the frame the program stopped in, at its line.
-func (a *app) debugOpenFrame() {
-	session := a.debug
-	if session == nil || len(session.frames) == 0 {
-		return
-	}
-	path, line := session.frames[0].where()
-	if path == "" {
-		return
-	}
-	a.debugPath, a.debugLine = path, line
-	a.debugMarksAll()
-	a.pendingCaret[path] = editor.Pos{Line: line, Col: 0}
-	a.openFile(path)
-	if tab := a.tabOf(path); tab != nil && tab.state != nil {
-		tab.state.GoTo(editor.Pos{Line: line, Col: 0})
-		// The stopped line shows in the gutter of the tab that opened.
-		a.debugMarks(tab)
-	}
-	// The variables of the frame the program stopped in.
-	if session.frameAt < len(session.frames) {
-		session.loadVariables(session.frameAt)
-	}
-}
-
 // debugStopHere points the editor at a frame of the stopped program, and reads its
 // variables.
 func (a *app) debugStopHere(frame int) {
@@ -95,10 +70,7 @@ func (a *app) debugStopHere(frame int) {
 	if path != "" {
 		a.debugPath, a.debugLine = path, line
 		a.debugMarksAll()
-		a.openFile(path)
-		if tab := a.tabOf(path); tab != nil && tab.state != nil {
-			tab.state.GoTo(editor.Pos{Line: line, Col: 0})
-		}
+		a.openFileLine(path, line+1, 1)
 	}
 	session.loadVariables(frame)
 }
@@ -185,11 +157,31 @@ func (a *app) debugToggleHere() {
 func (a *app) debugView(c *ui.Context, p palette) {
 	session := a.debug
 	configs := a.debugConfigsForMenu()
-	ui.Column(c).FillWidth().FillHeight().Children(func() {
+	body := ui.Column(c).FillWidth().Grow(1).MinHeight(0)
+	body.Children(func() {
 		a.debugToolbar(c, p, session, configs)
 		ui.Divider(c)
 		if session == nil {
-			a.debugIdle(c, p, configs)
+			ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() { a.debugIdle(c, p, configs) })
+			return
+		}
+		if bounds := body.Bounds(); bounds.W > 0 && (bounds.W < 460 || bounds.H < 208) {
+			section := ui.Local(body, "debugSection", func() int { return 0 })
+			ui.Segmented(c, section, "调用栈", "变量", "日志").FillEqually().Label("调试视图").Background(p.wash)
+			ui.Scroll(c).Key(*section).FillWidth().Grow(1).MinHeight(0).Children(func() {
+				switch *section {
+				case 0:
+					a.debugFrames(c, p, session)
+				case 1:
+					a.debugVariables(c, p, session)
+				case 2:
+					if len(a.debugLog) == 0 {
+						ui.Text(c, "暂无调试日志").Padding(8).FontSize(11).TextColor(p.muted)
+					} else {
+						a.debugLogView(c, p)
+					}
+				}
+			})
 			return
 		}
 		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -205,27 +197,28 @@ func (a *app) debugView(c *ui.Context, p palette) {
 
 // debugToolbar is the row of the session's buttons, and what it does.
 func (a *app) debugToolbar(c *ui.Context, p palette, session *dapSession, configs []dapConfig) {
-	ui.Row(c).FillWidth().Height(32).Padding(0, 6).Gap(2).AlignItems(ui.Center).Children(func() {
+	bar := ui.Row(c).FillWidth().Height(32).Shrink(0).Padding(0, 4).Gap(2).AlignItems(ui.Center)
+	bar.Children(func() {
 		name := "调试配置"
 		if a.debugConfigIndex >= 0 && a.debugConfigIndex < len(configs) {
 			name = configs[a.debugConfigIndex].Name
 		} else if len(configs) > 0 {
 			name = configs[0].Name
 		}
-		choice := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(5).Gap(5).AlignItems(ui.Center).Label("调试配置")
+		choice := ui.ButtonBase(c).Height(24).MaxWidth(260).Shrink(1).MinWidth(32).Padding(0, 4).Radius(5).Gap(5).AlignItems(ui.Center).Label("调试配置")
 		if choice.Hovered() {
 			choice.Background(p.edge)
 		}
 		choice.Children(func() {
-			ui.Text(c, name).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
+			ui.Text(c, name).MinWidth(0).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
 			ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
 		})
-		choice.Tooltip("选择调试配置")
+		choice.Tooltip("选择调试配置 · " + name)
 		if choice.Clicked() {
 			a.debugMenuOpen = !a.debugMenuOpen
 		}
 		ui.Popover(c, choice, &a.debugMenuOpen, func() {
-			ui.Column(c).Width(280).Padding(4).Gap(1).Children(func() {
+			panelOptions(c, 280).Children(func() {
 				for i, item := range configs {
 					i, item := i, item
 					a.logOption(c, p, dapConfigLabel(item), i == a.debugConfigIndex, func() {
@@ -239,18 +232,18 @@ func (a *app) debugToolbar(c *ui.Context, p palette, session *dapSession, config
 			})
 		})
 		if session != nil && len(session.exceptionFilters) > 0 {
-			exceptions := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(5).Label("异常")
+			exceptions := ui.ButtonBase(c).Height(24).Padding(0, 3).Radius(5).Label("异常").Tooltip("异常断点")
 			if a.debugExceptionMenuOpen {
 				exceptions.Background(p.selected)
 			} else if exceptions.Hovered() {
 				exceptions.Background(p.edge)
 			}
-			exceptions.Children(func() { ui.Text(c, "异常断点").FontSize(10.5).TextColor(p.text) })
+			exceptions.Children(func() { ui.Text(c, "异常").FontSize(10.5).TextColor(p.text) })
 			if exceptions.Clicked() {
 				a.debugExceptionMenuOpen = !a.debugExceptionMenuOpen
 			}
 			ui.Popover(c, exceptions, &a.debugExceptionMenuOpen, func() {
-				ui.Column(c).Width(240).Padding(6).Gap(2).Children(func() {
+				panelOptions(c, 240).Children(func() {
 					for _, filter := range session.exceptionFilters {
 						filter := filter
 						label := filter.Label
@@ -268,32 +261,38 @@ func (a *app) debugToolbar(c *ui.Context, p palette, session *dapSession, config
 			})
 		}
 		ui.Box(c).Grow(1)
+		action := func(icon *ui.SVG, label string) bool {
+			if w := bar.Bounds().W; session != nil && w > 0 && w < 350 {
+				return smallIconButton(c, icon, label, p)
+			}
+			return iconButton(c, icon, label, false, p)
+		}
 		if session == nil || session.terminated {
-			if iconButton(c, playIcon, "开始调试 (F5)", false, p) {
+			if action(playIcon, "开始调试 (F5)") {
 				a.debugContinue()
 			}
 			return
 		}
 		running := !session.stopped
 		if running {
-			if iconButton(c, pauseIcon, "暂停 (F6)", false, p) {
+			if action(pauseIcon, "暂停 (F6)") {
 				session.pause()
 			}
 		} else {
-			if iconButton(c, playIcon, "继续 (F5)", false, p) {
+			if action(playIcon, "继续 (F5)") {
 				session.resume()
 			}
-			if iconButton(c, stepOverIcon, "单步跳过 (F10)", false, p) {
+			if action(stepOverIcon, "单步跳过 (F10)") {
 				session.step("next")
 			}
-			if iconButton(c, stepInIcon, "单步进入 (F11)", false, p) {
+			if action(stepInIcon, "单步进入 (F11)") {
 				session.step("stepIn")
 			}
-			if iconButton(c, stepOutIcon, "单步跳出 (Shift+F11)", false, p) {
+			if action(stepOutIcon, "单步跳出 (Shift+F11)") {
 				session.step("stepOut")
 			}
 		}
-		if iconButton(c, stopIcon, "停止 (Shift+F5)", false, p) {
+		if action(stopIcon, "停止 (Shift+F5)") {
 			a.debugStop()
 		}
 		detail := session.reason
@@ -304,7 +303,7 @@ func (a *app) debugToolbar(c *ui.Context, p palette, session *dapSession, config
 		} else {
 			detail = "运行中"
 		}
-		ui.Text(c, detail).FontSize(10.5).TextColor(p.muted).Padding(0, 6, 0, 2)
+		ui.Text(c, detail).FontSize(10.5).TextColor(p.muted).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(detail)
 	})
 }
 
@@ -318,7 +317,10 @@ func (a *app) debugIdle(c *ui.Context, p palette, configs []dapConfig) {
 			FontSize(10.5).TextColor(p.muted)
 		for i, config := range configs {
 			i, config := i, config
-			ui.Button(c, dapConfigLabel(config)).Height(26).OnClick(func() { a.debugStart(i) })
+			label := dapConfigLabel(config)
+			if quietRow(c, label, false, p).FillWidth().Tooltip(label).Clicked() {
+				a.debugStart(i)
+			}
 		}
 		if len(configs) > 0 {
 			if quiet(c, "生成 launch.json…", false, p) {
@@ -379,7 +381,7 @@ func (a *app) debugFrames(c *ui.Context, p palette, session *dapSession) {
 						if frame.Line > 0 {
 							where += ":" + strconv.Itoa(frame.Line)
 						}
-						ui.Text(c, where).FontSize(10).TextColor(p.muted).SingleLine()
+						ui.Text(c, where).MaxWidth(100).Tooltip(where).TruncateStart().Ellipsis("…").FontSize(10).TextColor(p.muted).SingleLine()
 					})
 					row.Cursor(ui.CursorPointer)
 					if row.Clicked() {
@@ -438,10 +440,7 @@ func (a *app) debugBreakpointRows(c *ui.Context, p palette, points []debugBreakp
 			}
 			gotoLine.Children(func() { ui.Text(c, loc).FontSize(10.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…") })
 			if gotoLine.Clicked() {
-				a.openFile(point.path)
-				if tab := a.tabOf(point.path); tab != nil && tab.state != nil {
-					tab.state.GoTo(editor.Pos{Line: point.line, Col: 0})
-				}
+				a.openFileLine(point.path, point.line+1, 1)
 			}
 			if option.Condition != "" || option.HitCondition != "" || option.LogMessage != "" {
 				ui.Text(c, "条件").FontSize(9).TextColor(p.accent)
@@ -520,14 +519,16 @@ func (a *app) debugVariables(c *ui.Context, p palette, session *dapSession) {
 		})
 		ui.Divider(c)
 		if len(session.scopes) > 0 {
-			ui.Row(c).FillWidth().Height(28).Padding(0, 6).Gap(2).AlignItems(ui.Center).Children(func() {
-				for i, scope := range session.scopes {
-					i, scope := i, scope
-					if quiet(c, scope.Name, i == session.scopeShown, p) {
-						session.scopeShown = i
-						session.loadScope()
+			ui.ScrollHorizontal(c).FillWidth().Height(32).Children(func() {
+				ui.Row(c).Height(28).Padding(0, 6).Gap(2).AlignItems(ui.Center).Children(func() {
+					for i, scope := range session.scopes {
+						i, scope := i, scope
+						if quiet(c, scope.Name, i == session.scopeShown, p) {
+							session.scopeShown = i
+							session.loadScope()
+						}
 					}
-				}
+				})
 			})
 			ui.Divider(c)
 		}
@@ -535,10 +536,10 @@ func (a *app) debugVariables(c *ui.Context, p palette, session *dapSession) {
 			ui.Column(c).FillWidth().Padding(0, 4).Gap(2).Children(func() {
 				for _, variable := range session.variables {
 					ui.Row(c).FillWidth().Height(24).Padding(8, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, variable.Name).FontSize(11.5).TextColor(p.text).Shrink(0).SingleLine().Ellipsis("…")
-						ui.Text(c, variable.Value).FontSize(11).TextColor(p.muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						ui.Text(c, variable.Name).Tooltip(variable.Name).FontSize(11.5).TextColor(p.text).MinWidth(0).Grow(1).SingleLine().Ellipsis("…")
+						ui.Text(c, variable.Value).Tooltip(variable.Value).FontSize(11).TextColor(p.muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 						if variable.Type != "" {
-							ui.Text(c, variable.Type).FontSize(9.5).TextColor(p.muted).SingleLine()
+							ui.Text(c, variable.Type).MaxWidth(60).Tooltip(variable.Type).Ellipsis("…").FontSize(9.5).TextColor(p.muted).SingleLine()
 						}
 					})
 				}
@@ -562,7 +563,7 @@ func (a *app) debugVariables(c *ui.Context, p palette, session *dapSession) {
 			})
 		})
 		ui.Row(c).FillWidth().Padding(6, 4).Gap(4).Children(func() {
-			input := ui.TextInput(c, &a.debugWatchInput).FillWidth().Height(24).Padding(2, 6).
+			input := ui.TextInput(c, &a.debugWatchInput).Grow(1).MinWidth(0).Height(24).Padding(2, 6).
 				Placeholder("添加监视表达式…").Label("监视表达式")
 			if input.Submitted() {
 				a.addDebugWatch(a.debugWatchInput)
@@ -572,7 +573,7 @@ func (a *app) debugVariables(c *ui.Context, p palette, session *dapSession) {
 			}
 		})
 		ui.Row(c).FillWidth().Padding(6, 0, 6, 4).Gap(4).Children(func() {
-			input := ui.TextInput(c, &a.debugEvalInput).FillWidth().Height(24).Padding(2, 6).
+			input := ui.TextInput(c, &a.debugEvalInput).Grow(1).MinWidth(0).Height(24).Padding(2, 6).
 				Placeholder("求值表达式…").Label("求值表达式")
 			if input.Submitted() {
 				a.runDebugEval(session)
@@ -640,7 +641,7 @@ func (a *app) debugEvaluateSelection() {
 		a.message = "请先选择要计算的表达式"
 		return
 	}
-	a.showBottom, a.bottomTab = true, "debug"
+	a.showBottomPanel("debug")
 	a.debug.evaluate(expression, "repl", func(value string) { a.debug.evalResult = expression + " = " + value })
 }
 
@@ -653,7 +654,7 @@ func (a *app) debugLogView(c *ui.Context, p palette) {
 	if len(lines) > 100 {
 		lines = lines[len(lines)-100:]
 	}
-	ui.Scroll(c).FillWidth().MaxHeight(100).Children(func() {
+	ui.Scroll(c).FillWidth().MaxHeight(64).Children(func() {
 		ui.Column(c).FillWidth().Padding(6, 8).Gap(1).Children(func() {
 			for _, line := range lines {
 				ui.Text(c, line).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")

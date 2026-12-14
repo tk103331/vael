@@ -185,6 +185,97 @@ func TestTheWorktreePanelShowsLocksAndMissingFolders(t *testing.T) {
 	}
 }
 
+func TestWorktreeSetupPrefillRespectsEdits(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	a.root = t.TempDir()
+	a.repo = &workspace.Repository{Root: a.root, Branch: "main"}
+	dir := filepath.Join(a.root, ".vael")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "worktree-setup"), []byte("go mod download\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"go test", ""} {
+		a.openWorktreePrompt()
+		tt := ui.NewTester(a.view, 640, 480)
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Click("创建后运行（可选）"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("go test")
+		if a.worktreePrompt.Setup != "go test" {
+			t.Fatal("setup field did not accept input")
+		}
+		if want == "" {
+			for range "go test" {
+				tt.Key(0, ui.KeyBackspace)
+			}
+		}
+		// Hold the prefill callback until the user has edited or cleared the command.
+		select {
+		case apply := <-queue:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("no setup prefill")
+		}
+		if got := a.worktreePrompt.Setup; got != want {
+			t.Fatalf("late prefill changed %q to %q", want, got)
+		}
+	}
+	a.openWorktreePrompt()
+	pumpUntil(t, queue, func() bool { return a.worktreePrompt.Setup == "go mod download" })
+}
+
+func TestWorktreePromptInShortWindow(t *testing.T) {
+	a, _ := testDispatchApp(t)
+	a.root = t.TempDir()
+	a.repo = &workspace.Repository{Root: a.root, Branch: "main"}
+	prompt := &worktreePrompt{Location: a.root, OpenAfter: true, CopyIncludes: true}
+	a.worktreePrompt = prompt
+	tt := ui.NewTester(a.view, 640, 380)
+	tt.Frame()
+	tt.Frame()
+	create, ok := tt.Find("创建")
+	if !ok || create.W < 20 || create.H < 14 || create.Y+create.H > 360 {
+		t.Fatalf("create clipped: %+v", create)
+	}
+	if err := tt.Click("PR/MR"); err != nil || !prompt.Pull {
+		t.Fatalf("cannot select PR/MR: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("创建"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if r, ok := tt.Find("请输入 PR/MR 编号或链接"); !ok || r.H < 12 || r.Y+r.H > create.Y {
+		t.Fatalf("validation message clipped: %+v", r)
+	}
+	prompt.Error = strings.Repeat("cannot create directory: "+a.root+"\n", 30)
+	tt.Frame()
+	tt.Frame()
+	field, ok := tt.Find("PR/MR 编号或链接")
+	if !ok || field.H < 26 {
+		t.Fatalf("first input clipped: %+v", field)
+	}
+	create, ok = tt.Find("创建")
+	if !ok || create.H < 14 || create.Y+create.H > 360 {
+		t.Fatalf("long error clipped the footer: %+v", create)
+	}
+	tt.Scroll(field.X+8, field.Y+8, 0, 2000)
+	tt.Frame()
+	if after, ok := tt.Find("创建"); !ok || after != create {
+		t.Errorf("footer moved: %+v -> %+v", create, after)
+	}
+	if err := tt.Click("创建后打开"); err != nil || prompt.OpenAfter || !prompt.CopyIncludes {
+		t.Fatalf("options after scrolling: %+v, %v", prompt, err)
+	}
+	if err := tt.Click("取消"); err != nil || a.worktreePrompt != nil {
+		t.Fatalf("cannot cancel: %v", err)
+	}
+}
+
 // TestTheWorktreePromptStartsBesideTheProject covers the defaults of the
 // creation dialog: a hidden folder next to the project, and the ignored
 // files copied.

@@ -26,13 +26,6 @@ const (
 	settingsAbout  = "about"
 )
 
-// settingsCustomAllowed tells whether a section whose settings are drawn
-// by their own view fits the search the user typed.
-func (a *app) settingsCustomAllowed(id string) bool {
-	name, hint, _ := a.settingsPage(id)
-	return a.settingsMatch(name, hint)
-}
-
 // resetSettingsSection puts the settings of a section back the way they
 // were when Vael opened.
 func (a *app) resetSettingsSection(id string) {
@@ -44,6 +37,7 @@ func (a *app) resetSettingsSection(id string) {
 		a.fontSize = DefaultFontSize
 		a.lineHeight = 150
 		a.activitySize = 28
+		a.applyFontSize()
 	case settingsEditor:
 		a.wrap = false
 		a.guides, a.autoClose, a.numbers, a.minimap = true, true, true, true
@@ -80,125 +74,226 @@ func (a *app) settingsMatch(label, hint string) bool {
 func (a *app) settingsPage(id string) (string, string, *ui.SVG) {
 	switch id {
 	case settingsEditor:
-		return "编辑器", "换行、缩进、字体与保存", codeIcon
+		return "编辑器", "换行、缩进、显示与保存", codeIcon
 	case settingsEnv:
-		return "环境", "本机、SSH、WSL 与 Docker", globeIcon
+		return "环境", "本机、SSH、WSL、Docker 与 Dev Container", globeIcon
 	case settingsLSP:
-		return "语言服务器", "诊断、补全、跳转与格式化", lspIcon
+		return "语言服务器", "LSP 诊断、补全、跳转与格式化", lspIcon
 	case settingsAgent:
-		return "ACP Agent", "接入在项目中工作的 Agent", agentIcon
+		return "ACP Agent", "自定义 Agent、模型、通知与 ACP Registry 市场", agentIcon
 	case settingsPlugin:
-		return "插件", "插件商店、主题与图标主题", puzzleIcon
+		return "插件", "插件市场、安装、主题与图标主题", puzzleIcon
 	case settingsAbout:
 		return "关于", "版本与隐私", infoIcon
 	}
-	return "外观", "主题、图标与字号", sunIcon
+	return "外观", "主题、图标、字体、字号与行高", sunIcon
 }
+
+var settingsSections = []string{settingsLook, settingsEditor, settingsEnv, settingsLSP, settingsAgent, settingsPlugin, settingsAbout}
 
 func (a *app) settingsView(c *ui.Context, p palette) {
 	if !a.settingsOpen {
+		a.settingsQuery = ""
 		return
 	}
 	if a.settingsSection == "" {
 		a.settingsSection = settingsLook
 	}
-	open := true
 	a.settingsShown = 0
+	w, h := c.Size()
+	width, height := min(w-44, 956), min(h-44, 666)
+	compact := width < 670
+	side, inset := float32(196), float32(24)
+	if width < 840 {
+		side, inset = 156, 16
+	}
+	if compact {
+		side, inset = 52, 12
+	}
+	open := true
 	ui.Modal(c, &open, func() {
-		// The window keeps one height, whatever a section holds: the
-		// room the content does not need is empty, and what it needs
-		// past the room scrolls.
-		ui.Column(c).Width(900).Height(620).Padding(20).Gap(12).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Text(c, "设置").FontSize(17).FontWeight(650)
-				ui.Box(c).Grow(1)
-				ui.TextInput(c, &a.settingsQuery).Width(240).Placeholder("搜索设置…").Label("搜索设置")
-			})
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Start).Children(func() {
-				// The sections down the left, as an IDE's preferences, and
-				// the one chosen beside them.
-				ui.Column(c).Width(168).Shrink(0).FillHeight().Gap(2).Children(func() {
-					for _, id := range []string{
-						settingsLook, settingsEditor, settingsEnv,
-						settingsLSP, settingsAgent, settingsPlugin, settingsAbout,
-					} {
-						label, hint, icon := a.settingsPage(id)
-						if !a.settingsMatch(label, hint) && id != settingsLook && id != settingsEditor {
-							// The rows of the look and editor pages are
-							// filtered themselves, so their tabs stay.
-							continue
+		ui.Row(c).Size(width, height).Padding(8).Children(func() {
+			a.settingsSidebar(c, p, side, compact, height >= 500)
+			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Padding(0, inset, 0, inset).Children(func() {
+				a.settingsHeader(c, p, min(250, width*0.38))
+				ui.Box(c).FillWidth().Height(1).Background(p.edge)
+				query := strings.TrimSpace(a.settingsQuery)
+				a.settingsContent(c, p, query)
+				ui.Box(c).FillWidth().Height(1).Background(p.edge)
+				ui.Row(c).FillWidth().Height(54).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
+					if query == "" && (a.settingsSection == settingsLook || a.settingsSection == settingsEditor) {
+						if quiet(c, "恢复默认", false, p) {
+							a.resetSettingsSection(a.settingsSection)
 						}
-						a.settingsTab(c, p, label, id, icon)
+					}
+					ui.Box(c).Grow(1)
+					if !compact {
+						ui.Text(c, "设置随会话保留").FontSize(11).TextColor(p.muted)
+					}
+					if ui.PrimaryButton(c, "完成").Width(76).Height(31).Radius(6).Clicked() {
+						open = false
 					}
 				})
-				ui.Divider(c)
-				ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-					name, hint, icon := a.settingsPage(a.settingsSection)
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Icon(c, icon).Size(16, 16).TextColor(p.accent)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, name).FontSize(13).FontWeight(650).TextColor(p.text)
-							ui.Text(c, hint).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
-						})
-						switch a.settingsSection {
-						case settingsLook, settingsEditor:
-							if quiet(c, "恢复默认", false, p) {
-								a.resetSettingsSection(a.settingsSection)
-							}
-						}
-					})
-					if a.settingsSection == settingsAgent {
-						a.agentsSettings(c, p)
-						if a.settingsQuery != "" && a.settingsShown == 0 {
-							ui.Text(c, "没有匹配的设置。").FontSize(11.5).TextColor(p.muted).Padding(10, 8)
-						}
-						return
-					}
-					ui.Scroll(c).FillWidth().FillHeight().Children(func() {
-						// Scrollbars overlay the scroll view; keep trailing row
-						// controls clear of the bar.
-						ui.Column(c).FillWidth().Padding(0, 14, 0, 0).Gap(2).Children(func() {
-							switch a.settingsSection {
-							case settingsEditor:
-								a.editorSettings(c, p)
-							case settingsEnv:
-								a.environmentsSettings(c, p)
-							case settingsLSP:
-								a.lspSettingsView(c, p)
-							case settingsPlugin:
-								a.pluginSettings(c, p)
-							case settingsAbout:
-								a.aboutSettings(c, p)
-							default:
-								a.lookSettings(c, p)
-							}
-							if a.settingsQuery != "" && a.settingsShown == 0 {
-								ui.Text(c, "没有匹配的设置。").FontSize(11.5).TextColor(p.muted).Padding(10, 8)
-							}
-						})
-					})
-				})
 			})
-			ui.Divider(c)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "设置随会话保留。").FontSize(10.5).TextColor(p.muted).Grow(1)
-				if quiet(c, "打开配置目录", false, p) {
-					if dir, err := os.UserConfigDir(); err == nil {
-						mygoShellOpenPath(filepath.Join(dir, "vael"))
+		})
+	}).Padding(0).Radius(12).Border(1, p.edge)
+	if !open || !a.settingsOpen {
+		a.applyLSPSettings()
+		a.settingsOpen = false
+		a.settingsQuery = ""
+	}
+}
+
+func (a *app) settingsSidebar(c *ui.Context, p palette, side float32, compact, headings bool) {
+	ui.Column(c).Width(side).Shrink(0).FillHeight().Background(p.wash).Radius(8).Padding(10, 7).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Height(40).Shrink(0).Padding(0, 10).AlignItems(ui.Center).Gap(9).Children(func() {
+			ui.Icon(c, gearIcon).Size(18, 18).TextColor(p.muted)
+			if !compact {
+				ui.Text(c, "设置").FontSize(17).FontWeight(650).TextColor(p.text)
+			}
+		})
+		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				for _, id := range settingsSections {
+					if !compact && headings {
+						switch id {
+						case settingsLook:
+							settingsHeading(c, p, "偏好设置")
+						case settingsEnv:
+							settingsHeading(c, p, "开发工具")
+						case settingsAbout:
+							settingsHeading(c, p, "应用")
+						}
 					}
-				}
-				if ui.Button(c, "完成").Clicked() {
-					open = false
+					a.settingsTab(c, p, id, compact)
 				}
 			})
 		})
-	})
-	if !open {
-		if a.settingsOpen {
-			a.applyLSPSettings()
+		config := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 10).Gap(8).Radius(6).Label("打开配置目录")
+		if config.Hovered() {
+			config.Background(p.edge)
 		}
-		a.settingsOpen = false
+		config.Children(func() {
+			ui.Icon(c, folderIcon).Size(15, 15).TextColor(p.muted)
+			if !compact {
+				ui.Text(c, "打开配置目录").FontSize(12).TextColor(p.muted).Grow(1)
+			}
+		})
+		if compact {
+			config.Tooltip("打开配置目录")
+		}
+		if config.Clicked() {
+			if dir, err := os.UserConfigDir(); err == nil {
+				mygoShellOpenPath(filepath.Join(dir, "vael"))
+			}
+		}
+	})
+}
+
+func (a *app) settingsHeader(c *ui.Context, p palette, searchWidth float32) {
+	ui.Row(c).FillWidth().Height(58).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
+		name, _, _ := a.settingsPage(a.settingsSection)
+		if strings.TrimSpace(a.settingsQuery) != "" {
+			name = "搜索结果"
+		}
+		ui.Text(c, name).FontSize(18).FontWeight(650).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+		search := ui.Row(c).Width(searchWidth).Height(32).AlignItems(ui.Center).Padding(0, 6, 0, 10).Gap(7).Radius(7).Background(p.wash).Border(1, p.edge)
+		search.Children(func() {
+			ui.Icon(c, searchIcon).Size(14, 14).TextColor(p.muted)
+			input := ui.TextInputBase(c, &a.settingsQuery).Grow(1).MinWidth(0).Height(28).FontSize(12).Placeholder("搜索所有设置").Label("搜索设置")
+			if input.Focused() {
+				search.Border(1, p.accent)
+			}
+			if a.settingsQuery != "" && smallIconButton(c, xIcon, "清空搜索", p) {
+				a.settingsQuery = ""
+			}
+		})
+	})
+}
+
+func (a *app) settingsContent(c *ui.Context, p palette, query string) {
+	// These pages keep their tools in place and scroll only the lists.
+	if query == "" && (a.settingsSection == settingsAgent || a.settingsSection == settingsPlugin) {
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 0).Children(func() {
+			if a.settingsSection == settingsPlugin {
+				a.pluginSettings(c, p)
+			} else {
+				a.agentsSettings(c, p)
+			}
+		})
+		return
 	}
+	ui.Scroll(c).Key("settings/" + a.settingsSection + "/" + query).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).FillWidth().Padding(10, 10, 14, 0).Children(func() {
+			switch {
+			case query != "":
+				a.settingsResults(c, p)
+			case a.settingsSection == settingsEditor:
+				a.editorSettings(c, p)
+			case a.settingsSection == settingsEnv:
+				a.environmentsSettings(c, p)
+			case a.settingsSection == settingsLSP:
+				a.lspSettingsView(c, p)
+			case a.settingsSection == settingsAbout:
+				a.aboutSettings(c, p)
+			default:
+				a.lookSettings(c, p)
+			}
+		})
+	})
+}
+
+// Search the real controls. Management pages are links so typing never
+// starts a probe, queries a marketplace or opens a connection.
+func (a *app) settingsResults(c *ui.Context, p palette) {
+	a.lookSettings(c, p)
+	a.editorSettings(c, p)
+	a.agentNotificationSetting(c, p)
+	a.aboutSettings(c, p)
+	for _, id := range settingsSections {
+		name, hint, icon := a.settingsPage(id)
+		if !a.settingsMatch(name, hint) {
+			continue
+		}
+		a.settingsShown++
+		b := ui.ButtonBase(c).FillWidth().Height(52).Padding(0, 10).Radius(6).Gap(10).Label("前往" + name)
+		if b.Hovered() {
+			b.Background(p.selected)
+		}
+		b.Children(func() {
+			ui.Icon(c, icon).Size(16, 16).TextColor(p.accent)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, name).FontSize(13).TextColor(p.text)
+				ui.Text(c, hint).FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…")
+			})
+			ui.Icon(c, chevronRightIcon).Size(14, 14).TextColor(p.muted)
+		})
+		if b.Clicked() {
+			a.selectSettingsSection(id)
+			return
+		}
+	}
+	if a.settingsShown == 0 {
+		ui.Column(c).FillWidth().Padding(54, 8).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, searchIcon).Size(25, 25).TextColor(p.muted)
+			ui.Text(c, "没有匹配的设置").FontSize(14).FontWeight(600).TextColor(p.text)
+			if quiet(c, "清除搜索条件", false, p) {
+				a.settingsQuery = ""
+			}
+		})
+	}
+}
+
+func settingsHeading(c *ui.Context, p palette, title string) {
+	ui.Text(c, title).FontSize(11).FontWeight(650).TextColor(p.muted).Padding(12, 10, 5, 10)
+}
+
+func (a *app) selectSettingsSection(section string) {
+	a.settingsSection, a.settingsQuery = section, ""
+	a.themeMenuOpen, a.iconThemeMenuOpen, a.fontMenuOpen = false, false, false
+	a.agentAddOpen = false
+	a.agentRegistryOpen = false
+	a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
 }
 
 // settingsBadge is the count beside a section of the settings: how many
@@ -219,227 +314,181 @@ func (a *app) settingsBadge(section string) string {
 	return strconv.Itoa(count)
 }
 
-// settingsTab is a section of the settings, down the left of it: an icon,
-// its name, and the way it looks when it is the one showing.
-func (a *app) settingsTab(c *ui.Context, p palette, label, section string, icon *ui.SVG) {
-	active := a.settingsSection == section
-	b := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(7).
-		AlignItems(ui.Center).Justify(ui.Start).Label(label)
+func (a *app) settingsTab(c *ui.Context, p palette, section string, compact bool) {
+	label, _, icon := a.settingsPage(section)
+	active := a.settingsSection == section && strings.TrimSpace(a.settingsQuery) == ""
+	b := ui.ButtonBase(c).FillWidth().Height(34).Padding(0, 10).Radius(6).Gap(9).Label(label)
+	color := p.muted
 	if active {
 		b.Background(p.selected)
+		color = p.accent
 	} else if b.Hovered() {
 		b.Background(p.edge)
 	}
 	b.Children(func() {
-		color := p.muted
-		if active {
-			color = p.accent
+		ui.Icon(c, icon).Size(16, 16).TextColor(color)
+		if compact {
+			return
 		}
-		ui.Icon(c, icon).Size(13, 13).TextColor(color)
-		nameColor := p.text
-		if !active {
-			nameColor = p.muted
-		}
-		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(nameColor).
-			SingleLine().Ellipsis("…")
+		ui.Text(c, label).FontSize(12.5).FontWeight(550).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 		if count := a.settingsBadge(section); count != "" {
-			ui.Text(c, count).FontSize(9).FontFeatures("tnum").TextColor(p.muted)
+			ui.Text(c, count).FontSize(11).FontFeatures("tnum").TextColor(p.muted)
 		}
 	})
+	if compact {
+		b.Tooltip(label)
+	}
 	if b.Clicked() {
-		a.settingsSection = section
-		a.agentAddOpen = false
-		a.agentRegistryOpen = false
-		a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
+		a.selectSettingsSection(section)
 	}
 }
 
-// settingsRow is one setting: what it is, what it does, and the control
-// that changes it.
+func (a *app) settingsGroup(c *ui.Context, p palette, title string, rows func()) {
+	if strings.TrimSpace(a.settingsQuery) != "" {
+		rows()
+		return
+	}
+	settingsHeading(c, p, title)
+	ui.Column(c).FillWidth().Radius(8).Border(1, p.edge).Padding(2, 4).Children(rows)
+}
+
 func (a *app) settingsRow(c *ui.Context, p palette, label, hint string, control func()) {
 	if !a.settingsMatch(label, hint) {
 		return
 	}
 	a.settingsShown++
-	ui.Row(c).FillWidth().Padding(6, 4).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…")
+	row := ui.Row(c).Key(label).FillWidth().Padding(8, 10).Gap(10).Radius(6).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.wash.Alpha(0.55))
+	}
+	row.Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Text(c, label).FontSize(13).FontWeight(550).TextColor(p.text).SingleLine().Ellipsis("…")
 			if hint != "" {
-				ui.Text(c, hint).FontSize(10.5).TextColor(p.muted).SingleLine().Ellipsis("…")
+				ui.Text(c, hint).FontSize(11.5).TextColor(p.muted).FillWidth()
 			}
 		})
 		control()
 	})
 }
 
-// settingsSwitch is a setting that is on or off.
 func (a *app) settingsSwitch(c *ui.Context, p palette, label, hint string, on *bool) {
-	a.settingsRow(c, p, label, hint, func() {
-		// The switch is named apart from the words of its row, which
-		// assistive technology reads as the setting it changes.
-		ui.Switch(c, on).Label(label + "开关")
-	})
+	a.settingsRow(c, p, label, hint, func() { ui.Switch(c, on).Label(label + "开关") })
 }
 
-// settingsChoice is a setting that takes one of a few values.
 func (a *app) settingsChoice(c *ui.Context, p palette, label, hint string, options []settingsOption, value *int) {
 	a.settingsRow(c, p, label, hint, func() {
-		ui.Row(c).Gap(2).Children(func() {
-			for _, option := range options {
-				option := option
-				chosen := *value == option.value
-				b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(5).AlignItems(ui.Center).
-					Label(label + "：" + option.label)
-				if chosen {
+		selected := 0
+		for i, option := range options {
+			if *value == option.value {
+				selected = i
+			}
+		}
+		parts := ui.SegmentedBase(c, &selected, len(options))
+		parts.Track.Shrink(0).Padding(3).Gap(2).Radius(7).Background(p.wash).Label(label).Children(func() {
+			for i, option := range options {
+				b := parts.Segment(i).Height(24).Padding(0, 9).Radius(5).Center().Label(label + "：" + option.label)
+				color := p.muted
+				if i == selected {
 					b.Background(p.selected)
+					color = p.text
 				} else if b.Hovered() {
 					b.Background(p.edge)
 				}
-				b.Children(func() {
-					color := p.muted
-					if chosen {
-						color = p.text
-					}
-					ui.Text(c, option.label).FontSize(11.5).TextColor(color)
-				})
-				if b.Clicked() {
-					*value = option.value
-				}
+				b.Children(func() { ui.Text(c, option.label).FontSize(11.5).TextColor(color).SingleLine() })
 			}
 		})
+		if parts.Track.Changed() {
+			*value = options[selected].value
+		}
 	})
 }
 
-// settingsOption is a value a setting can take.
 type settingsOption struct {
 	label string
 	value int
 }
 
-// lookSettings is how the editor looks: its theme, its text, and how much
-// room its lines take.
-func (a *app) lookSettings(c *ui.Context, p palette) {
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
-		// The theme chooser searches the built-in and plugin themes.
-		if a.settingsMatch("主题", "界面与编辑器的配色") {
-			ui.Row(c).FillWidth().Padding(6, 4).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, "主题").FontSize(12.5).TextColor(p.text)
-					ui.Text(c, "界面与编辑器的配色").FontSize(10.5).TextColor(p.muted)
-				})
-			})
+func settingsPicker(c *ui.Context, p palette, label, value string, open *bool, query *string) ui.Element {
+	b := ui.ButtonBase(c).Width(186).Height(30).Padding(0, 10).Radius(6).Gap(7).Background(p.wash).Border(1, p.edge).Label(label + "：" + value)
+	if *open {
+		b.Border(1, p.accent)
+	} else if b.Hovered() {
+		b.Background(p.edge)
+	}
+	b.Children(func() {
+		if label == "选择主题" {
+			ui.Box(c).Size(12, 12).Radius(6).Background(p.card).Border(3, p.accent)
 		}
-		if a.settingsMatch("主题", "界面与编辑器的配色") {
-			a.settingsShown++
-			ui.Row(c).FillWidth().Padding(0, 4).Children(func() {
-				b := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(5).Gap(6).
-					AlignItems(ui.Center).Label("选择主题：" + a.themeName())
-				if a.themeMenuOpen {
-					b.Background(p.selected)
-				} else if b.Hovered() {
-					b.Background(p.edge)
-				}
-				b.Children(func() {
-					ui.Text(c, a.themeName()).FontSize(11.5).TextColor(p.text)
-					ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
-				})
-				if b.Clicked() {
-					a.themeMenuOpen = !a.themeMenuOpen
-					a.themeQuery = ""
-				}
-			})
+		ui.Text(c, value).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(12).TextColor(p.text)
+		ui.Icon(c, chevronDownIcon).Size(11, 11).TextColor(p.muted)
+	})
+	if b.Clicked() {
+		*open = !*open
+		*query = ""
+	}
+	return b
+}
+
+func (a *app) lookSettings(c *ui.Context, p palette) {
+	a.settingsGroup(c, p, "界面", func() {
+		a.settingsRow(c, p, "主题", "界面与编辑器的配色", func() {
+			settingsPicker(c, p, "选择主题", a.themeName(), &a.themeMenuOpen, &a.themeQuery)
 			if a.themeMenuOpen {
 				a.themeMenu(c, p)
 			}
-		}
-		a.settingsChoice(c, p, "图标栏大小", "左侧与右侧图标栏的按钮大小", []settingsOption{
-			{label: "小", value: 24}, {label: "标准", value: 28}, {label: "大", value: 32},
-		}, &a.activitySize)
-		// The icon theme: the marks of the files of the tree and the tabs.
-		a.settingsRow(c, p, "图标主题", "文件树与标签页的标记", func() {
-			b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(5).Gap(4).
-				AlignItems(ui.Center).Label("图标主题：" + a.iconThemeName())
+		})
+		a.settingsRow(c, p, "图标主题", "文件树与标签页的文件图标", func() {
+			settingsPicker(c, p, "图标主题", a.iconThemeName(), &a.iconThemeMenuOpen, &a.iconThemeQuery)
 			if a.iconThemeMenuOpen {
-				b.Background(p.selected)
-			} else if b.Hovered() {
-				b.Background(p.edge)
-			}
-			b.Children(func() {
-				ui.Text(c, a.iconThemeName()).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
-				ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
-			})
-			if b.Clicked() {
-				a.iconThemeMenuOpen = !a.iconThemeMenuOpen
-				a.iconThemeQuery = ""
+				a.iconThemeMenu(c, p)
 			}
 		})
-		if a.iconThemeMenuOpen {
-			a.iconThemeMenu(c, p)
-		}
-		a.settingsRow(c, p, "字体", "编辑器的等宽字体", func() {
-			b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(5).Gap(4).
-				AlignItems(ui.Center).Label("字体：" + a.fontName())
-			if a.fontMenuOpen {
-				b.Background(p.selected)
-			} else if b.Hovered() {
-				b.Background(p.edge)
-			}
-			b.Children(func() {
-				ui.Text(c, a.fontName()).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
-				ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
-			})
-			if b.Clicked() {
-				a.fontMenuOpen = !a.fontMenuOpen
-				a.fontQuery = ""
-				if a.fontMenuOpen {
-					// The families of the system are asked for once, and
-					// only when the list shows: it takes a moment.
-					a.monospacedFonts()
-				}
-			}
+		a.settingsChoice(c, p, "图标栏大小", "左右两侧图标栏的按钮大小", []settingsOption{{"小", 24}, {"标准", 28}, {"大", 32}}, &a.activitySize)
+	})
+	a.settingsGroup(c, p, "编辑器字体", func() {
+		a.settingsRow(c, p, "字体", "编辑器与终端的等宽字体", func() {
+			b := settingsPicker(c, p, "字体", a.fontName(), &a.fontMenuOpen, &a.fontQuery)
 			ui.Popover(c, b, &a.fontMenuOpen, func() { a.fontMenu(c, p) })
 		})
-		a.settingsRow(c, p, "字号", "编辑器的字号，9 到 24", func() {
-			if iconButton(c, minusIcon, "缩小字号", false, p) {
-				a.zoom(-1)
-			}
-			size := a.fontSize
-			if size == 0 {
-				size = DefaultFontSize
-			}
-			ui.Textf(c, "%d", int(size)).FontSize(13).FontWeight(650).TextColor(p.text).
-				FontFeatures("tnum").Width(26).SingleLine().TextAlign(ui.Center)
-			if iconButton(c, plusIcon, "放大字号", false, p) {
-				a.zoom(1)
-			}
-		})
-		a.settingsRow(c, p, "行高", "行与行之间的距离", func() {
-			for _, option := range []struct {
-				label string
-				value float32
-			}{{"紧凑", 120}, {"标准", 150}, {"宽松", 180}} {
-				option := option
-				chosen := a.lineHeightValue() == option.value
-				b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(5).AlignItems(ui.Center).
-					Label("行高：" + option.label)
-				if chosen {
-					b.Background(p.selected)
-				} else if b.Hovered() {
-					b.Background(p.edge)
+		a.settingsRow(c, p, "字号", "可选范围 9–24", func() {
+			ui.Row(c).AlignItems(ui.Center).Background(p.wash).Radius(6).Gap(3).Children(func() {
+				if iconButton(c, minusIcon, "缩小字号", false, p) {
+					a.zoom(-1)
 				}
-				b.Children(func() {
-					color := p.muted
-					if chosen {
-						color = p.text
-					}
-					ui.Text(c, option.label).FontSize(11.5).TextColor(color)
-				})
-				if b.Clicked() {
-					a.lineHeight = option.value
+				size := a.fontSize
+				if size == 0 {
+					size = DefaultFontSize
 				}
-			}
+				ui.Textf(c, "%d", int(size)).FontSize(13).FontWeight(600).TextColor(p.text).FontFeatures("tnum").Width(34).TextAlign(ui.Center)
+				if iconButton(c, plusIcon, "放大字号", false, p) {
+					a.zoom(1)
+				}
+			})
 		})
+		height := int(a.lineHeightValue())
+		a.settingsChoice(c, p, "行高", "代码行之间的距离", []settingsOption{{"紧凑", 120}, {"标准", 150}, {"宽松", 180}}, &height)
+		if height != int(a.lineHeightValue()) {
+			a.lineHeight = float32(height)
+			a.applyFontSize()
+		}
 	})
+	if strings.TrimSpace(a.settingsQuery) == "" {
+		settingsHeading(c, p, "预览")
+		size := a.fontSize
+		if size == 0 {
+			size = DefaultFontSize
+		}
+		ui.Row(c).FillWidth().Padding(12, 15).Gap(16).Radius(8).Background(p.wash).Clip().Children(func() {
+			for i, line := range []string{"1\n2\n3", "func greet(name string) string {\n    return \"Hello, \" + name\n}"} {
+				color := p.text
+				if i == 0 {
+					color = p.muted
+				}
+				ui.Text(c, line).Font(a.fontFamilyName()).FontSize(size).LineHeight(a.editorLineHeight()).TextColor(color).Shrink(0)
+			}
+		})
+	}
 }
 
 // lineHeightValue is the height of a line as a percentage, 150 when the
@@ -454,7 +503,7 @@ func (a *app) lineHeightValue() float32 {
 // editorSettings is how the editor edits: wrapping, indentation, and what
 // it shows.
 func (a *app) editorSettings(c *ui.Context, p palette) {
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
+	a.settingsGroup(c, p, "输入与缩进", func() {
 		a.settingsSwitch(c, p, "自动换行", "长行在窗口宽度处折行", &a.wrap)
 		a.settingsChoice(c, p, "Tab 宽度", "一个制表符与一级缩进占几列", []settingsOption{
 			{"跟随语言", 0}, {"2", 2}, {"4", 4}, {"8", 8},
@@ -464,6 +513,9 @@ func (a *app) editorSettings(c *ui.Context, p palette) {
 			{"空格", int(editor.IndentSpaces)},
 			{"制表符", int(editor.IndentTabs)},
 		}, &a.indent)
+		a.settingsSwitch(c, p, "自动闭合括号", "输入括号或引号时成对插入", &a.autoClose)
+	})
+	a.settingsGroup(c, p, "显示", func() {
 		a.settingsChoice(c, p, "显示空白", "空格与制表符何时显示为点与箭头", []settingsOption{
 			{"选中时", int(editor.WhitespaceSelection)},
 			{"从不", int(editor.WhitespaceNone)},
@@ -474,24 +526,23 @@ func (a *app) editorSettings(c *ui.Context, p palette) {
 		a.settingsChoice(c, p, "页宽参考线", "在某一列画一条竖线，标出建议的行宽", []settingsOption{
 			{"关闭", 0}, {"80 列", 80}, {"100 列", 100}, {"120 列", 120},
 		}, &a.pageGuide)
-		a.settingsSwitch(c, p, "自动闭合括号", "输入括号或引号时成对插入", &a.autoClose)
 		a.settingsSwitch(c, p, "行号", "在左侧显示行号", &a.numbers)
 		a.settingsSwitch(c, p, "缩略图", "在编辑器右侧显示整份文件的缩略图，可点击或拖动跳转", &a.minimap)
+	})
+	a.settingsGroup(c, p, "保存", func() {
 		a.savingSettings(c, p)
 	})
+}
+
+func (a *app) agentNotificationSetting(c *ui.Context, p palette) {
+	a.settingsSwitch(c, p, "Agent 完成时通知", "Vael 在后台时，发送系统通知", &a.notifyAgent)
 }
 
 // agentsSettings is the ACP agents the editor starts: those it knows, and
 // the ways to add one.
 func (a *app) agentsSettings(c *ui.Context, p palette) {
-	if !a.settingsCustomAllowed(settingsAgent) {
-		return
-	}
 	ui.Column(c).FillWidth().FillHeight().MinHeight(0).Gap(10).Children(func() {
-		ui.Text(c, "Agent 通过 ACP（Agent Client Protocol）在你自己的机器上启动，"+
-			"在你的项目里开会话：读写文件、运行命令都在本机完成。").
-			FontSize(10.5).TextColor(p.muted)
-		a.settingsSwitch(c, p, "Agent 完成时通知", "窗口不在前面时，用系统通知告诉你这一轮结束了", &a.notifyAgent)
+		a.agentNotificationSetting(c, p)
 		ui.Divider(c)
 		if a.agentSettingsTab == "" {
 			a.agentSettingsTab = "configured"
@@ -543,7 +594,7 @@ func (a *app) agentSettingsMaster(c *ui.Context, p palette) {
 		}
 	}
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(10).Children(func() {
-		ui.Column(c).Width(210).FillHeight().MinHeight(0).Gap(6).Children(func() {
+		ui.Column(c).Width(180).FillHeight().MinHeight(0).Gap(6).Children(func() {
 			ui.TextInput(c, &a.agentSettingsQuery).FillWidth().Height(26).Padding(2, 6).
 				Placeholder("搜索 Agent").Label("搜索 Agent")
 			ui.Scroll(c).FillWidth().Grow(1).Children(func() {
@@ -578,7 +629,7 @@ func (a *app) agentSettingsMaster(c *ui.Context, p palette) {
 		ui.Divider(c)
 		ui.Column(c).Grow(1).FillHeight().MinHeight(0).Children(func() {
 			if a.agentAddOpen {
-				ui.Scroll(c).FillWidth().Height(360).Children(func() { a.agentAddView(c, p) })
+				ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() { a.agentAddView(c, p) })
 				return
 			}
 			agent := a.agentByName(a.agentSettingsSelected)
@@ -871,53 +922,6 @@ func agentMatchesQuery(agent workspace.Agent, query string) bool {
 		strings.Contains(strings.ToLower(agent.Command), query)
 }
 
-// agentSettingsRow is an agent of the list, with what it takes to choose
-// it and to take it away.
-func (a *app) agentSettingsRow(c *ui.Context, p palette, agent workspace.Agent) {
-	chosen := agent.Name == a.agents.Default
-	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(40).Padding(0, 8).Gap(8).Radius(5).
-		AlignItems(ui.Center).Label(agent.Name)
-	if a.agentSettingsSelected == agent.Name {
-		b.Background(p.selected)
-	} else if b.Hovered() {
-		b.Background(p.edge)
-	}
-	b.Children(func() {
-		a.drawAgentIcon(c, agent, 14, p.muted)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, agent.Name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-			ui.Text(c, agent.Command).FontSize(10).TextColor(p.muted).
-				Font("monospace").SingleLine().Ellipsis("…")
-		})
-		if chosen {
-			ui.Icon(c, checkIcon).Size(11, 11).TextColor(p.accent)
-		}
-	})
-	if b.Clicked() {
-		a.agentSettingsSelected = agent.Name
-	}
-	if smallIconButton(c, pencilIcon, "编辑 "+agent.Name, p) {
-		a.agentSettingsSelected = agent.Name
-		a.agentEditName = agent.Name
-		a.agentEditValueName = agent.Name
-		a.agentEditCommand = agent.Command
-		a.agentAddOpen, a.agentRegistryOpen = false, false
-	}
-	if smallIconButton(c, xIcon, "移除 "+agent.Name, p) {
-		if a.agents.Default == agent.Name {
-			a.agents.Default = ""
-		}
-		a.agents.Remove(agent.Name)
-		if a.agentSettingsSelected == agent.Name {
-			a.agentSettingsSelected = ""
-		}
-		if a.agentEditName == agent.Name {
-			a.agentEditName, a.agentEditValueName, a.agentEditCommand = "", "", ""
-		}
-		a.saveAgents()
-	}
-}
-
 // agentEditView edits the name and launch command of an installed agent.
 // Registry environment variables and its icon stay attached to the entry.
 func (a *app) agentEditView(c *ui.Context, p palette) {
@@ -1010,7 +1014,7 @@ func (a *app) regenerateAgentIcon(name string) {
 // fetched from its site, and each agent is added as its npx or uvx package
 // or as the binary for this platform.
 func (a *app) agentRegistryView(c *ui.Context, p palette) {
-	ui.Column(c).FillWidth().Padding(6).Gap(4).Background(p.wash).Radius(6).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(6).Gap(4).Background(p.wash).Radius(6).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, "ACP Registry").FontSize(11.5).FontWeight(650).TextColor(p.text).Grow(1)
 			switch {
@@ -1035,14 +1039,9 @@ func (a *app) agentRegistryView(c *ui.Context, p palette) {
 			ui.TextInput(c, &a.registryQuery).FillWidth().Height(26).Padding(2, 6).
 				Placeholder("搜索名字或描述…").Label("搜索 ACP Registry")
 			matches := a.registryMatches()
-			ui.Scroll(c).FillWidth().MaxHeight(300).Children(func() {
-				ui.Column(c).FillWidth().Gap(1).Children(func() {
-					for _, agent := range matches {
-						agent := agent
-						a.registryRow(c, p, agent)
-					}
-				})
-			})
+			ui.List(c, nil, len(matches), func(i int) {
+				a.registryRow(c, p, matches[i])
+			}).FillWidth().Grow(1).MinHeight(0)
 			if len(matches) == 0 {
 				ui.Text(c, "没有匹配的 Agent。").FontSize(10.5).TextColor(p.muted)
 			}
@@ -1058,14 +1057,14 @@ func (a *app) registryRow(c *ui.Context, p palette, agent acpRegistryAgent) {
 	installed := a.agents.Has(agent.Name)
 	kind := acpRegistryKind(agent, runtime.GOOS, runtime.GOARCH, a.hasRegistryTool)
 	status := a.registryStatus[agent.ID]
-	b := ui.ButtonBase(c).FillWidth().Height(40).Padding(0, 8).Gap(8).Radius(5).
+	b := ui.ButtonBase(c).Key(agent.ID).FillWidth().Height(40).Padding(0, 8).Gap(8).Radius(5).
 		AlignItems(ui.Center).Label(agent.Name)
 	if b.Hovered() && !installed {
 		b.Background(p.edge)
 	}
 	b.Children(func() {
 		if svg := a.agentSVG(workspace.Agent{Icon: agent.Icon}); svg != nil {
-			ui.Icon(c, svg).Size(14, 14).TextColor(p.muted)
+			ui.Image(c, svg).Size(14, 14).TextColor(p.muted)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {

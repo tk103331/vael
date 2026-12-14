@@ -1010,12 +1010,14 @@ func (a *app) lspDefinition(tab *fileTab, offset int) bool {
 		return false
 	}
 	text := tab.state.Buffer.String()
-	at := positionIn(text, offset, session.encoding)
+	current := a.definitionRequest(tab)
+	encoding := session.encoding
+	at := positionIn(text, offset, encoding)
 	session.wire.request("textDocument/definition", map[string]any{
 		"textDocument": map[string]any{"uri": fileURI(tab.path)},
 		"position":     at,
 	}, func(result json.RawMessage, err error) {
-		if err != nil {
+		if err != nil || !current() {
 			return
 		}
 		where, ok := lspLocation(result)
@@ -1023,8 +1025,7 @@ func (a *app) lspDefinition(tab *fileTab, offset int) bool {
 			a.message = "没有找到定义"
 			return
 		}
-		a.pendingCaret[where.path] = editor.Pos{Line: where.line, Col: where.character}
-		a.openFile(where.path)
+		a.openAtPlace(where, encoding)
 	})
 	return true
 }
@@ -1292,9 +1293,6 @@ func (a *app) lspProblems() int {
 // lspSettingsView is the panel of the language servers: those Vael knows,
 // which of them starts, and the command it starts with.
 func (a *app) lspSettingsView(c *ui.Context, p palette) {
-	if !a.settingsCustomAllowed(settingsLSP) {
-		return
-	}
 	if a.lspOn == nil {
 		a.bindLSPSettings()
 	}
@@ -1376,17 +1374,6 @@ func firstLine(text string, limit int) string {
 		return string([]rune(line)[:limit]) + "…"
 	}
 	return line
-}
-
-// takeCaret puts the caret where a definition named, once the file of it
-// is open.
-func (a *app) takeCaret(path string, tab *fileTab) {
-	caret, ok := a.pendingCaret[path]
-	if !ok || tab == nil || tab.state == nil {
-		return
-	}
-	delete(a.pendingCaret, path)
-	tab.state.GoTo(caret)
 }
 
 // lspTotals is how many language servers run, and how many problems they

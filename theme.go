@@ -153,6 +153,8 @@ func (a *app) editorTheme() *ui.Theme {
 	}
 	p := a.colors()
 	theme.Background, theme.Surface, theme.Accent, theme.Text = p.card, p.card, p.accent, p.text
+	theme.Border, theme.TextMuted = p.edge, p.muted
+	theme.SurfaceHover, theme.SurfacePressed = p.card.Mix(p.edge, 0.6), p.selected
 	return theme
 }
 
@@ -345,7 +347,8 @@ func (a *app) themeName() string {
 
 func (a *app) themeMenu(c *ui.Context, p palette) {
 	ui.Modal(c, &a.themeMenuOpen, func() {
-		ui.Column(c).Width(600).Padding(8).Gap(6).Border(1, p.edge).Children(func() {
+		w, h := c.Size()
+		ui.Column(c).Width(min(600, w-80)).Padding(8).Gap(6).Border(1, p.edge).Children(func() {
 			input := ui.TextInput(c, &a.themeQuery).FillWidth().Height(36).Padding(5, 9).
 				Placeholder("选择主题…").Label("选择主题").AutoFocus()
 			if a.themeQuery != a.themeChoiceShown {
@@ -369,7 +372,7 @@ func (a *app) themeMenu(c *ui.Context, p palette) {
 				state.KeepAccent = true
 				state.Key = func(i int) any { return matches[i].ID }
 				state.Label = func(i int) string { return matches[i].Name }
-				list := ui.List(c, state, len(matches), func(i int) { a.themeMenuOption(c, p, matches[i]) }).MaxHeight(360)
+				list := ui.List(c, state, len(matches), func(i int) { a.themeMenuOption(c, p, matches[i]) }).MaxHeight(min(360, h-180))
 				if list.Submitted() || input.Submitted() {
 					if a.themeChoiceSelected >= 0 && a.themeChoiceSelected < len(matches) {
 						a.setTheme(matches[a.themeChoiceSelected].ID)
@@ -423,7 +426,8 @@ func (a *app) iconThemeName() string {
 
 func (a *app) iconThemeMenu(c *ui.Context, p palette) {
 	ui.Modal(c, &a.iconThemeMenuOpen, func() {
-		ui.Column(c).Width(600).Padding(8).Gap(6).Border(1, p.edge).Children(func() {
+		w, h := c.Size()
+		ui.Column(c).Width(min(600, w-80)).Padding(8).Gap(6).Border(1, p.edge).Children(func() {
 			input := ui.TextInput(c, &a.iconThemeQuery).FillWidth().Height(36).Padding(5, 9).
 				Placeholder("选择图标主题…").Label("选择图标主题").AutoFocus()
 			if a.iconThemeQuery != a.iconThemeChoiceShown {
@@ -467,7 +471,7 @@ func (a *app) iconThemeMenu(c *ui.Context, p palette) {
 						a.iconID = theme.ID
 						a.iconThemeMenuOpen = false
 					}
-				}).MaxHeight(320)
+				}).MaxHeight(min(320, h-180))
 				if list.Submitted() || input.Submitted() {
 					if a.iconThemeChoiceSelected >= 0 && a.iconThemeChoiceSelected < len(matches) {
 						a.iconID = matches[a.iconThemeChoiceSelected].ID

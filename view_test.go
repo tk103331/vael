@@ -330,8 +330,16 @@ func TestThePanelsAreValues(t *testing.T) {
 	for position, want := range map[panelPosition]int{
 		panelLeft: 2, panelRight: 2, panelBottom: 7,
 	} {
-		if got := len(panelsAt(position)); got != want {
-			t.Fatalf("the bar of %v shows %d panels, not %d", position, got, want)
+		shown := panelsAt(position)
+		if len(shown) != want {
+			t.Fatalf("the bar of %v shows %d panels, not %d", position, len(shown), want)
+		}
+		seen := make(map[*ui.SVG]string)
+		for _, item := range shown {
+			if other, ok := seen[item.Icon]; ok {
+				t.Errorf("%s and %s share a panel icon", other, item.ID)
+			}
+			seen[item.Icon] = item.ID
 		}
 	}
 	if panelAt("terminal", panelLeft) != nil {

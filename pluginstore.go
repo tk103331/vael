@@ -160,13 +160,13 @@ func (a *app) installedVersion(name string) string {
 // pluginStoreView is the store of the plugins: where its index is, and
 // what it offers.
 func (a *app) pluginStoreView(c *ui.Context, p palette) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(6).Children(func() {
 		ui.Text(c, "插件商店").FontSize(11.5).FontWeight(650).TextColor(p.text)
 		ui.Text(c, "浏览插件索引。插件包可用 SHA-256 校验；安装前会核对清单名称和版本。").
 			FontSize(10).TextColor(p.muted)
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
 			input := ui.TextInput(c, &a.pluginStore.URL).Grow(1).MinWidth(0).
-				Placeholder("https://…/plugins.json")
+				Placeholder("https://…/plugins.json").Label("插件索引地址")
 			if input.Submitted() {
 				a.loadPluginStore(true)
 			}
@@ -174,64 +174,66 @@ func (a *app) pluginStoreView(c *ui.Context, p palette) {
 				a.loadPluginStore(true)
 			}
 		})
-		ui.TextInput(c, &a.pluginStoreQuery).FillWidth().Placeholder("搜索插件名称、ID 或说明")
+		ui.TextInput(c, &a.pluginStoreQuery).FillWidth().Placeholder("搜索插件名称、ID 或说明").Label("搜索插件")
 		if a.pluginStoreLoading {
 			ui.Text(c, "读取中…").FontSize(10).TextColor(p.muted)
 		}
 		if a.pluginStoreErr != "" {
 			ui.Text(c, a.pluginStoreErr).FontSize(10).TextColor(p.danger)
 		}
-		shown := 0
-		for _, entry := range a.pluginStore.Plugins {
-			query := strings.ToLower(strings.TrimSpace(a.pluginStoreQuery))
-			if query != "" && !strings.Contains(strings.ToLower(entry.ID+" "+entry.Name+" "+entry.Description), query) {
-				continue
-			}
-			shown++
-			entry := entry
-			installed := a.installedVersion(entry.ID)
-			label := "安装"
-			if installed != "" {
-				label = "重新安装"
-				if entry.Newer(installed) {
-					label = "更新到 " + entry.Version
+		query := strings.ToLower(strings.TrimSpace(a.pluginStoreQuery))
+		pluginList(c, "market/"+query, func() {
+			shown := 0
+			for _, entry := range a.pluginStore.Plugins {
+				if query != "" && !strings.Contains(strings.ToLower(entry.ID+" "+entry.Name+" "+entry.Description), query) {
+					continue
+				}
+				shown++
+				entry := entry
+				installed := a.installedVersion(entry.ID)
+				label := "安装"
+				if installed != "" {
+					label = "重新安装"
+					if entry.Newer(installed) {
+						label = "更新到 " + entry.Version
+					}
+				}
+				row := ui.ButtonBase(c).FillWidth().Height(46).Padding(4, 6).Gap(8).Radius(5).AlignItems(ui.Center).Label(label + " " + entry.Label())
+				if row.Hovered() {
+					row.Background(p.edge)
+				}
+				row.Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, entry.Label()).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
+						detail := entry.Description
+						if entry.Version != "" {
+							if detail != "" {
+								detail += " · "
+							}
+							detail += entry.Version
+						}
+						if detail != "" {
+							ui.Text(c, detail).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
+						}
+					})
+					ui.Text(c, label).FontSize(10.5).TextColor(p.accent)
+				})
+				if row.Clicked() {
+					go func() {
+						err := a.installPluginFromStore(entry)
+						a.update(func() {
+							if err != nil {
+								a.message, a.messageKind = err.Error(), "error"
+								return
+							}
+							a.message, a.messageKind = "已安装 "+entry.Label(), "success"
+						})
+					}()
 				}
 			}
-			row := ui.ButtonBase(c).FillWidth().Height(46).Padding(4, 6).Gap(8).Radius(5).AlignItems(ui.Center).Label(label + " " + entry.Label())
-			if row.Hovered() {
-				row.Background(p.edge)
+			if shown == 0 && len(a.pluginStore.Plugins) > 0 {
+				ui.Text(c, "没有匹配的插件。").FontSize(10).TextColor(p.muted)
 			}
-			row.Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, entry.Label()).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…")
-					detail := entry.Description
-					if entry.Version != "" {
-						if detail != "" {
-							detail += " · "
-						}
-						detail += entry.Version
-					}
-					if detail != "" {
-						ui.Text(c, detail).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
-					}
-				})
-				ui.Text(c, label).FontSize(10.5).TextColor(p.accent)
-			})
-			if row.Clicked() {
-				go func() {
-					err := a.installPluginFromStore(entry)
-					a.update(func() {
-						if err != nil {
-							a.message, a.messageKind = err.Error(), "error"
-							return
-						}
-						a.message, a.messageKind = "已安装 "+entry.Label(), "success"
-					})
-				}()
-			}
-		}
-		if shown == 0 && len(a.pluginStore.Plugins) > 0 {
-			ui.Text(c, "没有匹配的插件。").FontSize(10).TextColor(p.muted)
-		}
+		})
 	})
 }

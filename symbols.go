@@ -1,19 +1,20 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"path/filepath"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"vael/internal/workspace"
 )
 
 // loadSymbols asks the core for the declarations of the project, so that
 // they can be searched and jumped to.
 func (a *app) loadSymbols() {
+	a.loadSymbolsFrom(workspace.FileIndex{})
+}
+
+func (a *app) loadSymbolsFrom(index workspace.FileIndex) {
 	if !a.requireProject() {
 		return
 	}
@@ -21,28 +22,38 @@ func (a *app) loadSymbols() {
 		return
 	}
 	a.symbolsLoading = true
-	ctx, cancel := context.WithCancel(a.projectCtx)
-	a.symbolCancel = cancel
+	ctx := a.projectCtx
 	generation, root := a.generation, a.root
+	refresh := index.Files == nil
 	backend := a.backend
 	go func() {
-		index, err := backend.Index(ctx, root)
+		var err error
+		if refresh {
+			index, err = backend.Index(ctx, root)
+		}
 		var symbols []workspace.Symbol
 		if err == nil {
 			symbols, err = backend.Symbols(ctx, root, index.Files, 4000)
 		}
 		a.update(func() {
-			if generation != a.generation {
+			if generation != a.generation || ctx.Err() != nil {
 				return
 			}
 			a.symbolsLoading = false
-			if ctx.Err() != nil {
-				return
-			}
+			ready := a.onSymbols
+			a.onSymbols = nil
 			a.report(err)
 			if err == nil {
 				a.symbols = symbols
-				a.index = index
+				if refresh {
+					a.index = index
+				}
+			}
+			if a.symbols == nil {
+				a.symbols = []workspace.Symbol{}
+			}
+			if err == nil && ready != nil {
+				ready()
 			}
 		})
 	}()
@@ -53,34 +64,59 @@ func (a *app) loadSymbols() {
 func (a *app) outlineView(c *ui.Context, p palette) {
 	f := a.active()
 	if f == nil || f.state == nil {
-		ui.Text(c, "打开一个文件以查看它的结构。").FontSize(12).TextColor(p.muted)
+		ui.Text(c, "打开一个文件以查看它的结构。").FontSize(12).TextColor(p.muted).Padding(12)
 		return
 	}
-	symbols := workspace.SymbolsInFile(f.path, f.state.Buffer.String())
-	name := filepath.Base(f.path)
-	ui.Text(c, "大纲 · "+name).FontSize(12).FontWeight(650).TextColor(p.text)
-	if len(symbols) == 0 {
-		ui.Text(c, "该文件没有可识别的声明。").FontSize(12).TextColor(p.muted)
-		return
+	body := ui.Column(c.Key(f.state.Buffer)).FillWidth().Grow(1).MinHeight(0)
+	type outline struct {
+		path, query string
+		version     uint64
+		symbols     []workspace.Symbol
 	}
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
-		ui.Column(c).FillWidth().Gap(1).Children(func() {
-			for _, symbol := range symbols {
-				symbol := symbol
-				row := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(4).Label(symbol.Name)
-				if row.Hovered() {
-					row.Background(p.edge)
-				}
-				row.Children(func() {
-					ui.Text(c, symbol.Kind).FontSize(9.5).TextColor(p.accent).Width(38)
-					ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
-					ui.Text(c, fmt.Sprintf("%d", symbol.Line)).FontSize(10).TextColor(p.muted)
-				})
-				if row.Clicked() {
-					a.jumpToSymbol(f, symbol)
+	cache := ui.Local(body, "outline", func() outline { return outline{} })
+	if cache.path != f.path || cache.version != f.state.Buffer.Version() || cache.symbols == nil {
+		snapshot := f.state.Buffer.Snapshot()
+		cache.path, cache.version = f.path, snapshot.Version()
+		cache.symbols = workspace.SymbolsInFile(f.path, snapshot.String())
+		if cache.symbols == nil {
+			cache.symbols = []workspace.Symbol{}
+		}
+	}
+	symbols := cache.symbols
+	body.Children(func() {
+		if len(symbols) == 0 {
+			ui.Text(c, "该文件没有可识别的声明。").FontSize(12).TextColor(p.muted).Padding(12)
+			return
+		}
+		ui.Box(c).FillWidth().Padding(6, 6, 0, 6).Children(func() { a.panelFilter(c, p, "outline", &cache.query, "筛选大纲", "筛选大纲…") })
+		if cache.query != "" {
+			symbols = nil
+			for _, symbol := range cache.symbols {
+				if containsText(symbol.Name, cache.query, false) {
+					symbols = append(symbols, symbol)
 				}
 			}
-		})
+		}
+		if len(symbols) == 0 {
+			ui.Text(c, "没有匹配的声明").FontSize(11).TextColor(p.muted).Padding(8)
+			return
+		}
+		ui.List(c.Key(cache.query), nil, len(symbols), func(i int) {
+			symbol := symbols[i]
+			row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 6).Gap(4).AlignItems(ui.Center).Radius(4).Label(symbol.Name).Tooltip(symbol.Name)
+			if row.Hovered() {
+				row.Background(p.edge)
+			}
+			row.Children(func() {
+				ui.Text(c, symbol.Kind).FontSize(9.5).TextColor(p.accent).Width(38)
+				ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				ui.Text(c, fmt.Sprintf("%d", symbol.Line)).FontSize(10).TextColor(p.muted).Shrink(0)
+			})
+			if row.Clicked() {
+				a.jumpToSymbol(f, symbol)
+			}
+		}).FillWidth().Grow(1).MinHeight(0)
+
 	})
 }
 
@@ -89,7 +125,7 @@ func (a *app) jumpToSymbol(f *fileTab, symbol workspace.Symbol) {
 	if f.state == nil {
 		return
 	}
-	f.state.Select(symbol.Offset, symbol.Offset)
+	a.openFileAt(f.path, symbol.Offset, symbol.Offset)
 }
 
 // goToDefinition jumps to the declaration of the word under the caret, as
@@ -103,18 +139,37 @@ func (a *app) goToDefinition(f *fileTab, offset int) {
 	if word == "" {
 		return
 	}
-	if len(a.symbols) == 0 {
+	if len(a.symbols) == 0 || a.symbolsLoading {
 		a.loadSymbols()
+		if a.symbolsLoading {
+			current := a.definitionRequest(f)
+			a.onSymbols = func() {
+				if current() {
+					a.findDefinition(word)
+				}
+			}
+		}
+		return
 	}
+	a.findDefinition(word)
+}
+
+// Both the index and a language server can answer after the user has
+// moved on. Only a response for the same source and pane can navigate.
+func (a *app) definitionRequest(f *fileTab) func() bool {
+	a.openVersion++
+	version, pane, revision := a.openVersion, a.focusPane, f.state.Buffer.Version()
+	return func() bool {
+		return version == a.openVersion && pane == a.focusPane && f == a.active() && f.state.Buffer.Version() == revision
+	}
+}
+
+func (a *app) findDefinition(word string) {
 	for _, symbol := range a.symbols {
 		if symbol.Name != word {
 			continue
 		}
-		if symbol.Path == f.path {
-			f.state.Select(symbol.Offset, symbol.Offset)
-			return
-		}
-		a.openFileAt(a.joinPath(a.root, symbol.Path), symbol.Offset, symbol.Offset)
+		a.openProjectSymbol(symbol, true)
 		return
 	}
 	a.message = "项目中没有找到 “" + word + "” 的声明。"
@@ -154,11 +209,15 @@ func decodeRune(text string) (rune, int) {
 
 // symbolSearchView shows the declarations of the project that hold a query.
 func (a *app) symbolSearchView(c *ui.Context, p palette) {
+	if a.symbols == nil && !a.symbolsLoading && !a.indexing && !a.disconnected && len(a.index.Files) > 0 {
+		a.loadSymbolsFrom(a.index)
+	}
+	loading := a.symbolsLoading || a.symbols == nil && a.indexing
 	ui.Text(c, "项目符号").FontSize(13).FontWeight(650).TextColor(p.text)
-	input := ui.TextInput(c, &a.symbolQuery).FillWidth().Placeholder("搜索函数、类型或类…").Label("项目符号搜索")
+	input := a.panelFilter(c, p, "symbols", &a.symbolQuery, "项目符号搜索", "搜索函数、类型或类…")
 	submitted := input.Submitted()
 	ui.Row(c).FillWidth().Gap(4).Children(func() {
-		if a.symbolsLoading {
+		if loading {
 			ui.Text(c, "正在读取符号…").FontSize(11).TextColor(p.muted)
 		} else {
 			ui.Text(c, fmt.Sprintf("%d 个符号", len(a.symbols))).FontSize(11).TextColor(p.muted)
@@ -169,18 +228,20 @@ func (a *app) symbolSearchView(c *ui.Context, p palette) {
 		}
 	})
 	matches := workspace.MatchSymbols(a.symbols, a.symbolQuery, 200)
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+	ui.Scroll(c).Key(a.symbolQuery).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			for _, symbol := range matches {
 				symbol := symbol
-				row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 6).Radius(4).Label(symbol.Name)
+				where := symbol.Path + ":" + itoa(symbol.Line)
+				row := ui.ButtonBase(c).FillWidth().Height(42).Padding(3, 6).Radius(4).Label(symbol.Name).Tooltip(symbol.Name + " · " + where)
 				if row.Hovered() {
 					row.Background(p.edge)
 				}
 				row.Children(func() {
-					ui.Text(c, symbol.Kind).FontSize(9.5).TextColor(p.accent).Width(38)
-					ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
-					ui.Text(c, symbol.Path+":"+fmt.Sprintf("%d", symbol.Line)).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						ui.Text(c, symbol.Name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
+						ui.Text(c, symbol.Kind+" · "+where).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…").TruncateStart()
+					})
 				})
 				if row.Clicked() {
 					a.openSymbol(symbol)
@@ -188,15 +249,14 @@ func (a *app) symbolSearchView(c *ui.Context, p palette) {
 			}
 		})
 	})
-	if len(matches) == 0 && !a.symbolsLoading {
+	if len(matches) == 0 && !loading {
 		ui.Text(c, "没有匹配的符号。").FontSize(12).TextColor(p.muted)
 	}
 }
 
 // symbolsCommand is the palette's command that opens the symbol search.
 func (a *app) symbolsCommand() {
-	a.sidebar = true
-	a.section = "symbols"
+	a.showLeftPanel("symbols")
 	if len(a.symbols) == 0 {
 		a.loadSymbols()
 	}
@@ -220,13 +280,6 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 		return
 	}
 	matches := workspace.MatchSymbols(a.symbols, a.workspaceSymbolQuery, 200)
-	if a.workspaceSymbolQuery != a.workspaceSymbolShown {
-		a.workspaceSymbolShown = a.workspaceSymbolQuery
-		a.workspaceSymbolSelected = 0
-	}
-	if a.workspaceSymbolSelected >= len(matches) {
-		a.workspaceSymbolSelected = max(0, len(matches)-1)
-	}
 	open := func(index int) {
 		if index < 0 || index >= len(matches) {
 			return
@@ -234,8 +287,9 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 		a.workspaceSymbolsOpen = false
 		a.openSymbol(matches[index])
 	}
+	w, h := c.Size()
 	ui.Modal(c, &a.workspaceSymbolsOpen, func() {
-		ui.Column(c).Width(680).Padding(16).Gap(10).Children(func() {
+		ui.Column(c).Width(min(680, w-72)).Padding(16).Gap(10).Children(func() {
 			ui.Text(c, "工作区符号").FontSize(15).FontWeight(650)
 			input := ui.TextInput(c, &a.workspaceSymbolQuery).FillWidth().
 				Placeholder("搜索函数、类型或类…").Label("工作区符号搜索").AutoFocus()
@@ -249,13 +303,11 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 					a.loadSymbols()
 				}
 			})
-			state := ui.ListState{
-				Selected:   &a.workspaceSymbolSelected,
-				KeepAccent: true,
-				Key:        func(i int) any { return matches[i].Path + "|" + matches[i].Name + "|" + fmt.Sprint(matches[i].Line) },
-				Label:      func(i int) string { return matches[i].Name },
-			}
-			list := ui.List(c, &state, len(matches), func(i int) {
+			state := pickerList(input, a.workspaceSymbolQuery, &a.workspaceSymbolSelected, len(matches))
+			state.KeepAccent = true
+			state.Key = func(i int) any { return matches[i].Path + "|" + matches[i].Name + "|" + fmt.Sprint(matches[i].Line) }
+			state.Label = func(i int) string { return matches[i].Name }
+			list := ui.List(c, state, len(matches), func(i int) {
 				symbol := matches[i]
 				b := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).Radius(5).Label(symbol.Name)
 				if b.Hovered() {
@@ -275,10 +327,8 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 				if b.RowClicked() {
 					open(i)
 				}
-			})
-			if list.Submitted() {
-				open(a.workspaceSymbolSelected)
-			} else if input.Submitted() {
+			}).MaxHeight(min(360, h-224))
+			if a.workspaceSymbolsOpen && pickerSubmitted(input, list, a.workspaceSymbolSelected, len(matches)) {
 				open(a.workspaceSymbolSelected)
 			}
 			if len(matches) == 0 && !a.symbolsLoading {
@@ -291,9 +341,35 @@ func (a *app) workspaceSymbolPicker(c *ui.Context, p palette) {
 
 // openSymbol opens the file of a declaration and puts the caret on it.
 func (a *app) openSymbol(symbol workspace.Symbol) {
+	a.openProjectSymbol(symbol, false)
+}
+
+func (a *app) openProjectSymbol(symbol workspace.Symbol, lineStart bool) {
 	full := a.joinPath(a.root, symbol.Path)
-	if symbol.Line > 0 {
-		a.pendingCaret[full] = editor.Pos{Line: symbol.Line - 1, Col: symbol.Column - 1}
+	// The index describes the disk copy. Only use an unambiguous match
+	// when edits have moved or removed the declaration.
+	if tab := a.tabForPath(full); tab != nil && tab.state != nil && tab.state.Buffer.Modified() {
+		var found workspace.Symbol
+		for _, candidate := range workspace.SymbolsInFile(full, tab.state.Buffer.String()) {
+			if candidate.Name != symbol.Name || candidate.Kind != symbol.Kind {
+				continue
+			}
+			if found.Line != 0 {
+				found = workspace.Symbol{}
+				break
+			}
+			found = candidate
+		}
+		if found.Line == 0 {
+			a.openFile(full)
+			a.message = "此文件有未保存的修改，无法唯一定位声明，请在大纲中查找。"
+			return
+		}
+		symbol = found
 	}
-	a.openFile(full)
+	if lineStart {
+		a.openFileAt(full, symbol.Offset, symbol.Offset)
+	} else {
+		a.openFileLine(full, symbol.Line, symbol.Column)
+	}
 }

@@ -34,6 +34,7 @@ type actionList struct {
 // referenceList is the places a name is used, which the editor lists.
 type referenceList struct {
 	items    []lspPlace
+	encoding string
 	selected int
 }
 
@@ -284,7 +285,8 @@ func (a *app) findReferences() {
 		return
 	}
 	text := tab.state.Buffer.String()
-	at := positionIn(text, tab.state.Cursor(), session.encoding)
+	encoding := session.encoding
+	at := positionIn(text, tab.state.Cursor(), encoding)
 	session.wire.request("textDocument/references", map[string]any{
 		"textDocument": map[string]any{"uri": fileURI(tab.path)},
 		"position":     at,
@@ -299,7 +301,7 @@ func (a *app) findReferences() {
 			a.message = "没有找到引用"
 			return
 		}
-		a.refs = &referenceList{items: places}
+		a.refs = &referenceList{items: places, encoding: encoding}
 	})
 }
 
@@ -364,7 +366,7 @@ func (a *app) referenceView(c *ui.Context, p palette) {
 						if b.Clicked() {
 							open = false
 							a.refs = nil
-							a.openAtPlace(place)
+							a.openAtPlace(place, list.encoding)
 						}
 					}
 				})
@@ -377,8 +379,12 @@ func (a *app) referenceView(c *ui.Context, p palette) {
 	}
 }
 
-// openAtPlace opens a file at a place of it.
-func (a *app) openAtPlace(place lspPlace) {
-	a.pendingCaret[place.path] = editor.Pos{Line: place.line, Col: place.character}
-	a.openFile(place.path)
+// LSP columns count units in the server's encoding. Only the target line
+// is needed to translate them to the byte column used by the editor.
+func (a *app) openAtPlace(place lspPlace, encoding string) {
+	a.openFileMode(place.path, false, func(st *editor.State) {
+		line := max(0, min(place.line, st.Buffer.LineCount()-1))
+		col := offsetIn(st.Buffer.Line(line), lspPosition{Character: place.character}, encoding)
+		st.GoTo(editor.Pos{Line: line, Col: col})
+	})
 }

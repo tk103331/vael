@@ -43,18 +43,23 @@ func (a *app) refreshIndex() {
 		})
 	}()
 }
-func (a *app) beginSearch() {
-	if !a.requireProject() {
-		return
-	}
+func (a *app) clearSearchResults() {
 	if a.searchCancel != nil {
 		a.searchCancel()
+		a.searchCancel = nil
 	}
 	a.searchVersion++
-	version := a.searchVersion
+	a.searching = false
 	a.searchResults = workspace.SearchResults{}
+}
+
+func (a *app) beginSearch() {
+	if a.replacing || !a.requireProject() {
+		return
+	}
+	a.clearSearchResults()
+	version := a.searchVersion
 	if strings.TrimSpace(a.searchQuery) == "" {
-		a.searching = false
 		return
 	}
 	ctx, cancel := context.WithCancel(a.projectCtx)
@@ -72,10 +77,11 @@ func (a *app) beginSearch() {
 			results.Limited = results.Limited || index.Limited
 		}
 		a.update(func() {
+			defer cancel()
 			if generation != a.generation || version != a.searchVersion {
 				return
 			}
-			a.searching = false
+			a.searching, a.searchCancel = false, nil
 			if ctx.Err() != nil {
 				return
 			}
@@ -91,15 +97,16 @@ func (a *app) beginSearch() {
 // replaceAll replaces the query of the search panel in the files of the
 // project, and says what changed.
 func (a *app) replaceAll() {
-	if !a.requireProject() {
+	if a.replacing || !a.requireProject() {
 		return
 	}
 	query := strings.TrimSpace(a.searchQuery)
 	if query == "" {
 		return
 	}
-	ctx, cancel := context.WithCancel(a.projectCtx)
-	a.searchCancel = cancel
+	a.clearSearchResults()
+	a.replacing = true
+	ctx := a.projectCtx
 	generation, root, replacement, pathFilter := a.generation, a.root, a.replaceWith, a.searchPath
 	replaceOptions := workspace.ReplaceOptions{MatchCase: a.searchCase, WholeWord: a.searchWholeWord, Regex: a.searchRegex}
 	backend := a.backend
@@ -113,11 +120,16 @@ func (a *app) replaceAll() {
 			if generation != a.generation {
 				return
 			}
+			a.replacing = false
 			a.report(err)
 			if err == nil {
 				a.message = fmt.Sprintf("替换了 %d 处（%d 个文件）", result.Occurrences, result.Files)
 				a.refreshGit()
-				a.refreshIndex()
+				if strings.TrimSpace(a.searchQuery) == "" {
+					a.refreshIndex()
+				} else {
+					a.beginSearch()
+				}
 			}
 		})
 	}()
@@ -193,7 +205,7 @@ func (a *app) isCurrentSearchSaved() bool {
 func (a *app) applySavedSearch(search workspace.SavedSearch) {
 	a.searchQuery, a.searchPath, a.searchCase = search.Query, search.Path, search.MatchCase
 	a.searchWholeWord, a.searchRegex = search.WholeWord, search.Regex
-	a.sidebar, a.section = true, "search"
+	a.showLeftPanel("search")
 	a.beginSearch()
 }
 
@@ -248,40 +260,52 @@ func (a *app) searchView(c *ui.Context, p palette) {
 	input := ui.TextInput(c, &a.searchQuery).FillWidth().Placeholder("搜索文本，按 Enter 开始").Label("项目搜索文本")
 	filter := ui.TextInput(c, &a.searchPath).FillWidth().Placeholder("路径过滤，如 internal/, *.go, !test").Label("搜索路径过滤")
 	submitted := input.Submitted() || filter.Submitted()
-	ui.TextInput(c, &a.replaceWith).FillWidth().Placeholder("替换为…").Label("项目替换文本")
+	if input.Changed() || filter.Changed() {
+		a.clearSearchResults()
+	}
+	replace := ui.TextInput(c, &a.replaceWith).FillWidth().Placeholder("替换为…").Label("项目替换文本")
+	a.panelInput(c, "search", input)
+	a.panelInput(c, "path", filter)
+	a.panelInput(c, "replace", replace)
 	ui.Row(c).FillWidth().Gap(4).Children(func() {
 		a.savedSearchMenu(c, p)
 		if strings.TrimSpace(a.searchQuery) != "" {
-			if quiet(c, "全部替换", false, p) {
+			if quietRow(c, "全部替换", false, p).Disabled(a.replacing).Clicked() {
 				message := "把项目文件中的 “" + strings.TrimSpace(a.searchQuery) + "” 全部替换为 “" + a.replaceWith + "”。"
 				if strings.TrimSpace(a.searchPath) != "" {
 					message += "只处理路径匹配 “" + strings.TrimSpace(a.searchPath) + "” 的文件。"
 				}
-				a.confirm = &confirmation{"全部替换？", message, func() { a.replaceAll() }}
+				generation, search, replacement := a.generation, a.currentSearch(), a.replaceWith
+				a.confirm = &confirmation{"全部替换？", message, func() {
+					if generation == a.generation && sameSearch(search, a.currentSearch()) && a.replaceWith == replacement {
+						a.replaceAll()
+					}
+				}}
 			}
 		}
 	})
 	ui.Row(c).FillWidth().Gap(4).Children(func() {
 		if quiet(c, "Aa", a.searchCase, p) {
 			a.searchCase = !a.searchCase
+			a.clearSearchResults()
 		}
 		if quiet(c, "W", a.searchWholeWord, p) {
 			a.searchWholeWord = !a.searchWholeWord
+			a.clearSearchResults()
 		}
 		if quiet(c, ".*", a.searchRegex, p) {
 			a.searchRegex = !a.searchRegex
+			a.clearSearchResults()
 		}
 		ui.Spacer(c)
 		if a.searching {
 			if quiet(c, "停止", false, p) {
-				if a.searchCancel != nil {
-					a.searchCancel()
-				}
-				a.searchVersion++
-				a.searching = false
+				a.clearSearchResults()
 			}
+		} else if quietRow(c, "搜索", false, p).Disabled(a.replacing).Clicked() {
+			submitted = true
 		}
-		if quiet(c, "搜索", false, p) || submitted {
+		if submitted {
 			a.beginSearch()
 		}
 	})
@@ -292,20 +316,23 @@ func (a *app) searchView(c *ui.Context, p palette) {
 	if a.searching {
 		status = "正在搜索…"
 	}
-	ui.Text(c, status).FontSize(11).TextColor(p.muted)
-	if a.searchResults.Limited {
-		ui.Text(c, "结果已截断：最多 500 处匹配、64 MiB 文本。").FontSize(11).TextColor(p.muted)
+	if a.replacing {
+		status = "正在替换…"
 	}
-	if a.searchResults.Skipped > 0 {
-		ui.Textf(c, "跳过 %d 个非文本、过大或不可读文件", a.searchResults.Skipped).FontSize(10).TextColor(p.muted)
-	}
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+	ui.Text(c, status).FillWidth().SingleLine().Ellipsis("…").Tooltip(status).FontSize(11).TextColor(p.muted)
+	ui.Scroll(c).Key(a.searchVersion).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		if a.searchResults.Limited {
+			ui.Text(c, "结果已截断：最多 500 处匹配、64 MiB 文本。").FontSize(11).TextColor(p.muted)
+		}
+		if a.searchResults.Skipped > 0 {
+			ui.Textf(c, "跳过 %d 个非文本、过大或不可读文件", a.searchResults.Skipped).FontSize(10).TextColor(p.muted)
+		}
 		ui.Column(c).FillWidth().Gap(3).Children(func() {
 			previous := ""
 			for _, match := range a.searchResults.Matches {
 				match := match
 				if previous != match.Path {
-					ui.Text(c, match.Path).FontSize(11).FontWeight(650).TextColor(p.text).Padding(6, 2).SingleLine().Ellipsis("…")
+					ui.Text(c, match.Path).Tooltip(match.Path).TruncateStart().FontSize(11).FontWeight(650).TextColor(p.text).Padding(6, 2).SingleLine().Ellipsis("…")
 					previous = match.Path
 				}
 				b := ui.ButtonBase(c).FillWidth().MinHeight(28).Padding(5).Radius(4).Label(fmt.Sprintf("%s:%d", match.Path, match.Line))
@@ -321,7 +348,7 @@ func (a *app) searchView(c *ui.Context, p palette) {
 			}
 		})
 	})
-	ui.Text(c, "搜索磁盘文件 · 遵循 Git 忽略规则").FontSize(10).TextColor(p.muted)
+	ui.Text(c, "搜索磁盘文件 · 遵循 Git 忽略规则").SingleLine().Ellipsis("…").FontSize(10).TextColor(p.muted)
 }
 func (a *app) openSearchResult(match workspace.SearchMatch) {
 	path := a.joinPath(a.root, match.Path)
@@ -374,17 +401,9 @@ func (a *app) quickOpenView(c *ui.Context, p palette) {
 		return
 	}
 	matches, recent := a.quickOpenMatches(parts.file)
-	if a.quickQuery != a.quickShown {
-		// New results, new choice: the first match is what Enter opens.
-		a.quickShown = a.quickQuery
-		a.quickSelected = 0
-		a.quickFileList = ui.ListState{}
-	}
-	if a.quickSelected >= len(matches) {
-		a.quickSelected = max(0, len(matches)-1)
-	}
+	w, h := c.Size()
 	ui.Modal(c, &a.quickOpen, func() {
-		ui.Column(c).Width(720).Padding(18).Gap(10).Children(func() {
+		ui.Column(c).Width(min(720, w-72)).Padding(18).Gap(10).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "快速打开文件").FontSize(15).FontWeight(650).Grow(1)
 				resultCount := fmt.Sprintf("%d / %d", len(matches), len(a.index.Files))
@@ -398,9 +417,8 @@ func (a *app) quickOpenView(c *ui.Context, p palette) {
 			if a.indexing {
 				ui.Text(c, "正在索引项目…").FontSize(11).TextColor(p.muted)
 			}
-			state := &a.quickFileList
-			state.Selected = &a.quickSelected
-			state.KeepAccent = true
+			state := pickerList(input, a.quickQuery, &a.quickSelected, len(matches))
+			state.SelectionColor, state.SelectionTextColor = p.selected, p.text
 			state.Key = func(i int) any { return matches[i] }
 			state.Label = func(i int) string { return matches[i] }
 			doubleOpened := false
@@ -429,13 +447,10 @@ func (a *app) quickOpenView(c *ui.Context, p palette) {
 				} else if b.RowClicked() {
 					a.quickSelected = i
 				}
-			}).MaxHeight(360)
-			if !doubleOpened && list.Submitted() && a.quickSelected >= 0 && a.quickSelected < len(matches) {
+			}).MaxHeight(min(360, h-212))
+			if !doubleOpened && pickerSubmitted(input, list, a.quickSelected, len(matches)) {
 				a.quickOpen = false
 				a.quickOpenFile(matches[a.quickSelected], parts.line, parts.column, parts.symbol)
-			} else if input.Submitted() && len(matches) > 0 {
-				a.quickOpen = false
-				a.quickOpenFile(matches[max(0, a.quickSelected)], parts.line, parts.column, parts.symbol)
 			}
 			if len(matches) == 0 && !a.indexing {
 				message := "没有匹配的文件"
@@ -483,24 +498,16 @@ func (a *app) recentView(c *ui.Context, p palette) {
 		return
 	}
 	matches := a.recentMatches()
-	if a.recentQuery != a.recentShown {
-		a.recentShown = a.recentQuery
-		a.recentSelected = 0
-	}
-	if a.recentSelected >= len(matches) {
-		a.recentSelected = max(0, len(matches)-1)
-	}
+	w, h := c.Size()
 	ui.Modal(c, &a.recentOpen, func() {
-		ui.Column(c).Width(620).Padding(16).Gap(10).Children(func() {
+		ui.Column(c).Width(min(620, w-72)).Padding(16).Gap(10).Children(func() {
 			ui.Text(c, "最近的文件").FontSize(15).FontWeight(650)
 			input := ui.TextInput(c, &a.recentQuery).FillWidth().Placeholder("输入文件名或路径…").Label("最近文件筛选").AutoFocus()
-			state := ui.ListState{
-				Selected:   &a.recentSelected,
-				KeepAccent: true,
-				Key:        func(i int) any { return matches[i] },
-				Label:      func(i int) string { return matches[i] },
-			}
-			list := ui.List(c, &state, len(matches), func(i int) {
+			state := pickerList(input, a.recentQuery, &a.recentSelected, len(matches))
+			state.SelectionColor, state.SelectionTextColor = p.selected, p.text
+			state.Key = func(i int) any { return matches[i] }
+			state.Label = func(i int) string { return matches[i] }
+			list := ui.List(c, state, len(matches), func(i int) {
 				path := matches[i]
 				rel, _ := a.relativePath(a.root, path)
 				b := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(5).Label(rel).AlignItems(ui.Start)
@@ -518,13 +525,10 @@ func (a *app) recentView(c *ui.Context, p palette) {
 						}
 					})
 				})
-			})
-			if list.Submitted() && a.recentSelected >= 0 && a.recentSelected < len(matches) {
+			}).MaxHeight(min(360, h-196))
+			if pickerSubmitted(input, list, a.recentSelected, len(matches)) {
 				a.recentOpen = false
 				a.openFile(matches[a.recentSelected])
-			} else if input.Submitted() && len(matches) > 0 {
-				a.recentOpen = false
-				a.openFile(matches[max(0, a.recentSelected)])
 			}
 			if len(matches) == 0 {
 				ui.Text(c, "还没有最近打开的文件").FontSize(12).TextColor(p.muted)
@@ -535,7 +539,10 @@ func (a *app) recentView(c *ui.Context, p palette) {
 }
 
 func (a *app) snapshot() workspace.Session {
-	s := workspace.Session{Root: a.root, SideWidth: a.sideWidth, EditorShare: a.editorShare, Sidebar: a.sidebar, Terminal: a.showBottom, RightPanel: a.rightPanel, Dark: a.dark, Wrap: a.wrap, Section: a.section, FontSize: a.fontSize,
+	s := workspace.Session{Root: a.root, Dark: a.dark, Wrap: a.wrap, FontSize: a.fontSize,
+		SideWidth: a.sideWidth, EditorShare: a.editorShare, RightShare: a.rightShare,
+		Sidebar: a.sidebar, Terminal: a.showBottom, RightPanel: a.rightPanel,
+		Section: a.section, RightSection: a.rightSection, BottomTab: a.bottomTab, GitTab: a.gitTab,
 		TabSize: a.tabSize, Indent: a.indent, Whitespace: a.whitespace, LineHeight: a.lineHeight,
 		NoGuides: !a.guides, NoAutoClose: !a.autoClose, NoNumbers: !a.numbers, PageGuide: a.pageGuide,
 		Theme: a.themeID, Icons: a.iconID, FontFamily: a.fontFamily, ActivitySize: float32(a.activitySize),
@@ -654,6 +661,9 @@ func (a *app) applyLayout(s workspace.Session) {
 	if s.EditorShare >= 20 && s.EditorShare <= 90 {
 		a.editorShare = s.EditorShare
 	}
+	if s.RightShare > 0 && s.RightShare < 100 {
+		a.rightShare = s.RightShare
+	}
 	if s.CommitShare > 0 && s.CommitShare < 100 {
 		a.commitShare = s.CommitShare
 	}
@@ -683,6 +693,17 @@ func (a *app) applyLayout(s workspace.Session) {
 	a.guides, a.autoClose, a.numbers = !s.NoGuides, !s.NoAutoClose, !s.NoNumbers
 	if panelAt(s.Section, panelLeft) != nil {
 		a.section = s.Section
+	}
+	if panelAt(s.RightSection, panelRight) != nil {
+		a.rightSection = s.RightSection
+	}
+	// Restoring the session list is not a request to launch an agent.
+	a.agentPanelActive = a.rightPanel && a.rightSection == "agent"
+	if panelAt(s.BottomTab, panelBottom) != nil {
+		a.bottomTab = s.BottomTab
+	}
+	if s.GitTab == "log" || s.GitTab == "worktrees" {
+		a.gitTab = s.GitTab
 	}
 }
 func (a *app) restoreFiles(s workspace.Session) {
@@ -794,13 +815,21 @@ func quickTargetPos(query string) (string, int, int) {
 // named, and at the declaration it named, if any.
 func (a *app) quickOpenFile(path string, line, column int, symbol string) {
 	full := a.joinPath(a.root, path)
-	if line > 0 {
-		a.pendingCaret[full] = editor.Pos{Line: line - 1, Col: max(0, column-1)}
+	if symbol == "" {
+		a.openFileLine(full, line, column)
+		return
 	}
-	if symbol != "" {
-		a.pendingSymbol = full + "|" + symbol
-	}
-	a.openFile(full)
+	a.openFileMode(full, false, func(st *editor.State) {
+		for _, decl := range workspace.SymbolsInFile(full, st.Buffer.String()) {
+			if strings.EqualFold(decl.Name, symbol) {
+				st.GoTo(editor.Pos{Line: decl.Line - 1, Col: decl.Column - 1})
+				return
+			}
+		}
+		if line > 0 {
+			st.GoTo(editor.Pos{Line: line - 1, Col: max(0, column-1)})
+		}
+	})
 }
 
 // quickQueryParts is what the quick open reads of what is typed: the file
@@ -837,16 +866,9 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 		symbols = workspace.SymbolsInFile(f.path, f.state.Buffer.String())
 	}
 	matches := workspace.MatchSymbols(symbols, parts.symbol, 80)
-	if a.quickQuery != a.quickShown {
-		a.quickShown = a.quickQuery
-		a.quickSelected = 0
-		a.quickSymbolList = ui.ListState{}
-	}
-	if a.quickSelected >= len(matches) {
-		a.quickSelected = max(0, len(matches)-1)
-	}
+	w, h := c.Size()
 	ui.Modal(c, &a.quickOpen, func() {
-		ui.Column(c).Width(560).Padding(16).Gap(10).Children(func() {
+		ui.Column(c).Width(min(560, w-72)).Padding(16).Gap(10).Children(func() {
 			ui.Text(c, "转到符号").FontSize(15).FontWeight(650)
 			input := ui.TextInput(c, &a.quickQuery).FillWidth().
 				Placeholder("输入符号名…（@ 后）").Label("转到文件中的符号").AutoFocus()
@@ -857,9 +879,8 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 				}
 				ui.Text(c, "文件："+name).FontSize(11).TextColor(p.muted).Grow(1).SingleLine().Ellipsis("…")
 			})
-			state := &a.quickSymbolList
-			state.Selected = &a.quickSelected
-			state.KeepAccent = true
+			state := pickerList(input, a.quickQuery, &a.quickSelected, len(matches))
+			state.SelectionColor, state.SelectionTextColor = p.selected, p.text
 			state.Key = func(i int) any { return matches[i].Path + "|" + matches[i].Name }
 			state.Label = func(i int) string { return matches[i].Name }
 			list := ui.List(c, state, len(matches), func(i int) {
@@ -881,13 +902,10 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 					a.quickOpen = false
 					a.symbolJump(f, symbol)
 				}
-			})
-			if list.Submitted() && a.quickSelected >= 0 && a.quickSelected < len(matches) {
+			}).MaxHeight(min(360, h-196))
+			if a.quickOpen && pickerSubmitted(input, list, a.quickSelected, len(matches)) {
 				a.quickOpen = false
 				a.symbolJump(f, matches[a.quickSelected])
-			} else if input.Submitted() && len(matches) > 0 {
-				a.quickOpen = false
-				a.symbolJump(f, matches[max(0, a.quickSelected)])
 			}
 			if len(matches) == 0 {
 				ui.Text(c, "没有匹配的符号。").FontSize(12).TextColor(p.muted)
@@ -902,7 +920,7 @@ func (a *app) symbolJump(tab *fileTab, symbol workspace.Symbol) {
 	if tab == nil || tab.state == nil {
 		return
 	}
-	tab.state.GoTo(editor.Pos{Line: symbol.Line - 1, Col: symbol.Column - 1})
+	a.openFileLine(tab.path, symbol.Line, symbol.Column)
 }
 
 // nextDeclaration moves the caret to the name of the next or previous
@@ -949,5 +967,5 @@ func (a *app) nextDeclaration(delta int) {
 			index = len(symbols) - 1
 		}
 	}
-	tab.state.Select(symbols[index].Offset, symbols[index].Offset)
+	a.jumpToSymbol(tab, symbols[index])
 }

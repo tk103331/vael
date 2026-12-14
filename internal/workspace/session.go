@@ -45,13 +45,16 @@ type Session struct {
 	Files                          []OpenFile
 	Active                         string
 	SideWidth, EditorShare         float32
+	RightShare                     float32
 	CommitShare                    float32
 	LogBranchShare                 float32
 	CompactFolders                 bool
 	DiffUnified                    bool
 	Sidebar, Terminal, Dark, Wrap  bool
 	RightPanel                     bool
-	Section                        string
+	Section, RightSection          string
+	BottomTab                      string
+	GitTab                         string
 	FontSize                       float32
 	Recent                         []string
 	// Forwards are the ports of the environment carried to this machine,

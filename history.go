@@ -1,9 +1,5 @@
 package main
 
-import (
-	"github.com/egoist/mygo/ui/editor"
-)
-
 // Reading history: the places the editor has been, so that a jump to a
 // definition, a search result or another file can be taken back, as See and
 // an IDE's Go Back do.
@@ -18,42 +14,26 @@ type location struct {
 // historyLimit is how many places back and forward are kept.
 const historyLimit = 50
 
-// rememberNavigation puts the place the editor is at on its history before
-// it goes to another, unless this move is itself a step through history.
-func (a *app) rememberNavigation(path string, start int) {
-	if a.navGoing {
+// Record the departure only after resolving the destination. Repeated
+// jumps to the same caret should not consume the forward history.
+func (a *app) rememberNavigation(from location, path string) {
+	if from.path == "" || from.path == path && from == a.currentLocation() {
 		return
 	}
-	current := a.currentLocation()
-	if current == nil {
-		return
-	}
-	if current.path == path && start < 0 {
-		return
-	}
-	if start >= 0 {
-		// The same place opened again is not a new one.
-		if tab := a.active(); tab != nil && tab.state != nil {
-			at := tab.state.Buffer.Pos(start)
-			if tab.path == path && at.Line == current.line && at.Col == current.col {
-				return
-			}
-		}
-	}
-	a.navBack = append(a.navBack, *current)
+	a.navBack = append(a.navBack, from)
 	if len(a.navBack) > historyLimit {
 		a.navBack = a.navBack[len(a.navBack)-historyLimit:]
 	}
 	a.navForward = nil
 }
 
-// currentLocation is where the editor is, or nil when no file is open.
-func (a *app) currentLocation() *location {
+// currentLocation is where the editor is, or empty when no file is open.
+func (a *app) currentLocation() location {
 	tab := a.active()
 	if tab == nil {
-		return nil
+		return location{}
 	}
-	loc := &location{path: tab.path}
+	loc := location{path: tab.path}
 	if tab.state != nil {
 		at := tab.state.CursorPos()
 		loc.line, loc.col = at.Line, at.Col
@@ -81,15 +61,14 @@ func (a *app) travelHistory(from, to *[]location, empty string) {
 	current := a.currentLocation()
 	loc := (*from)[len(*from)-1]
 	*from = (*from)[:len(*from)-1]
-	if current != nil {
-		*to = append(*to, *current)
+	if current.path != "" {
+		*to = append(*to, current)
 		if len(*to) > historyLimit {
 			*to = (*to)[len(*to)-historyLimit:]
 		}
 	}
 	a.navGoing = true
-	a.pendingCaret[loc.path] = editor.Pos{Line: loc.line, Col: loc.col}
-	a.openFile(loc.path)
+	a.openFileLine(loc.path, loc.line+1, loc.col+1)
 	a.navGoing = false
 }
 

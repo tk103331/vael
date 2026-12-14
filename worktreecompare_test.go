@@ -95,10 +95,12 @@ func TestMigratingWorktreeChangesToTheProject(t *testing.T) {
 		t.Fatal("the migration was not confirmed")
 	}
 	a.confirm.action()
-	pumpUntil(t, queue, func() bool {
-		data, err := os.ReadFile(filepath.Join(root, "a.txt"))
-		return err == nil && string(data) == "two"
-	})
+	// Applying the tracked patch finishes before the untracked files are copied.
+	pumpUntil(t, queue, func() bool { return !a.gitBusy })
+	tracked, err := os.ReadFile(filepath.Join(root, "a.txt"))
+	if err != nil || string(tracked) != "two" {
+		t.Fatalf("the tracked patch was not applied: %q %v", tracked, err)
+	}
 	untracked, err := os.ReadFile(filepath.Join(root, "new.txt"))
 	if err != nil || string(untracked) != "new" {
 		t.Fatalf("the untracked file was not copied: %q %v", untracked, err)

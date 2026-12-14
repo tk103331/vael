@@ -60,33 +60,32 @@ func (a *app) commands() []command {
 		{title: "代码：复制所选行的链接", hint: "GitHub、GitLab 等仓库里的地址", run: a.copyLink},
 		{title: "代码：重命名符号…", hint: "F2，经语言服务器", run: a.renameSymbol},
 		{title: "文件：重命名当前文件…", hint: "", run: a.renameActiveFile},
-		{title: "搜索：全部替换…", hint: "把项目中的查询全部替换", run: func() { a.sidebar = true; a.section = "search" }},
+		{title: "搜索：全部替换…", hint: "把项目中的查询全部替换", run: func() {
+			a.showLeftPanel("search")
+			if strings.TrimSpace(a.searchQuery) != "" {
+				a.panelFocus = "replace"
+			}
+		}},
 		{title: "工作环境：连接…", hint: "SSH、WSL 或 Docker", run: a.showConnectionPrompt},
 		{title: "工作环境：管理与最近项目", hint: "保存的连接配置", run: func() { a.settingsOpen = true; a.settingsSection = settingsEnv }},
 		{title: "工作环境：重新连接当前环境", hint: "重建核心通道", run: a.reconnect},
-		{title: "搜索：项目全文搜索", hint: "在项目文件中查找文本", run: func() { a.sidebar = true; a.section = "search" }},
+		{title: "搜索：项目全文搜索", hint: "在项目文件中查找文本", run: func() { a.showLeftPanel("search") }},
 		{title: "搜索：项目符号", hint: "查找函数、类型和类", run: a.symbolsCommand},
-		{title: "视图：大纲", hint: "当前文件的结构", run: func() { a.rightSection = "outline"; a.rightPanel = true }},
+		{title: "视图：大纲", hint: "当前文件的结构", run: func() { a.showRightPanel("outline") }},
 		{title: "代码：格式化文件", hint: "用语言服务器格式化当前文件", run: a.lspFormat},
 		{title: "视图：语言服务器设置", hint: "启用服务器、改启动命令", run: func() { a.settingsOpen = true; a.settingsSection = settingsLSP }},
-		{title: "视图：Agent", hint: "与 Agent 对话", run: func() { a.rightSection = "agent"; a.rightPanel = true }},
-		{title: "视图：插件面板（原型）", hint: "插件用声明式视图树画的界面", run: func() { a.rightSection = "plugin-demo"; a.rightPanel = true }},
-		{title: "视图：插件面板", hint: "插件给出的面板", run: func() { a.rightSection = "plugin"; a.rightPanel = true }},
+		{title: "视图：Agent", hint: "与 Agent 对话", run: func() { a.showRightPanel("agent") }},
+		{title: "视图：插件面板（原型）", hint: "插件用声明式视图树画的界面", run: func() { a.showRightPanel("plugin-demo") }},
+		{title: "视图：插件面板", hint: "插件给出的面板", run: func() { a.showRightPanel("plugin") }},
 		{title: "插件：安装插件包…", hint: "从文件或网址装一个插件", run: a.choosePluginPackage},
 		{title: "插件：从网址安装…", hint: "下载 zip 或 tar.gz 的插件包", run: func() { a.pluginURL = &pluginURLPrompt{} }},
 		{title: "插件：插件商店…", hint: "从索引里找插件、安装与更新", run: func() { a.settingsOpen = true; a.settingsSection = settingsPlugin }},
-		{title: "任务：运行命令…", hint: "在项目目录中运行命令", run: func() { a.sidebar = true; a.section = "tasks" }},
+		{title: "任务：运行命令…", hint: "在项目目录中运行命令", run: func() { a.showLeftPanel("tasks") }},
 		{title: "任务：Go 构建（go build ./...）", hint: "在项目目录中构建全部包", run: func() { a.runNamedTask("go build ./...") }},
 		{title: "任务：Go 测试（go test ./...）", hint: "在项目目录中运行全部测试", run: func() { a.runNamedTask("go test ./...") }},
-		{title: "视图：切换侧栏", hint: "显示或隐藏文件树", run: func() { a.sidebar = !a.sidebar }},
-		{title: "视图：切换终端", hint: "显示或隐藏终端面板", run: func() {
-			if a.showBottom && a.bottomTab == "terminal" {
-				a.showBottom = false
-			} else {
-				a.showTerminal()
-			}
-		}},
-		{title: "视图：切换右侧面板", hint: "显示或隐藏大纲与 Agent", run: func() { a.rightPanel = !a.rightPanel }},
+		{title: "视图：切换侧栏", hint: "显示或隐藏文件树", run: func() { a.togglePanel(&a.sidebar) }},
+		{title: "视图：切换终端", hint: "显示或隐藏终端面板", run: a.toggleTerminal},
+		{title: "视图：切换右侧面板", hint: "显示或隐藏大纲与 Agent", run: func() { a.togglePanel(&a.rightPanel) }},
 		{title: "视图：拆分编辑器", hint: "CmdOrCtrl+\\，左右两栏各一个文件", run: a.splitEditor},
 		{title: "视图：移动到另一栏", hint: "把当前标签页放到另一侧的编辑器", run: a.moveTabToNextPane},
 		{title: "视图：缩略图", hint: "在编辑器右侧显示或隐藏整份文件的缩略图", run: func() { a.minimap = !a.minimap }},
@@ -95,10 +94,10 @@ func (a *app) commands() []command {
 		{title: "视图：自动换行", hint: "长行是否折行显示", run: func() { a.wrap = !a.wrap }},
 		{title: "视图：刷新文件树与仓库", hint: "重新读取目录和 Git 状态", run: func() { a.refreshIndex(); a.loadDir(a.root); a.refreshGit() }},
 		{title: "终端：新建终端", hint: "在项目目录启动 shell", run: a.newTerminal},
-		{title: "Git：提交已暂存的更改", hint: "使用暂存区内容创建提交", run: func() { a.sidebar = true; a.section = "commit" }},
+		{title: "Git：提交已暂存的更改", hint: "使用暂存区内容创建提交", run: func() { a.showLeftPanel("commit") }},
 		{title: "Git：查看日志", hint: "提交图、筛选与文件变更", run: a.showLog},
 		{title: "Git：与分支比较…", hint: "自与另一分支分叉以来的提交与工作区更改", run: a.showCompare},
-		{title: "视图：问题", hint: "代码里的问题列表", run: func() { a.showBottom = true; a.bottomTab = "problems" }},
+		{title: "视图：问题", hint: "代码里的问题列表", run: func() { a.showBottomPanel("problems") }},
 		{title: "代码：TODO 与 FIXME", hint: "扫描工作区 TODO、FIXME 和 XXX 注释", run: a.showTodos},
 		{title: "HTTP：运行当前请求", hint: "在 .http 或 .rest 文件中运行光标所在请求", run: a.runHTTPAtCursor},
 		{title: "调试：开始或继续", hint: "F5，运行选中的调试配置", run: a.debugContinue},
@@ -113,17 +112,17 @@ func (a *app) commands() []command {
 		{title: "调试：停止", hint: "Shift+F5，结束程序与适配器", run: a.debugStop},
 		{title: "调试：切换断点", hint: "F9，当前行", run: a.debugToggleHere},
 		{title: "调试：计算所选表达式", hint: "在暂停的帧中计算编辑器选区", run: a.debugEvaluateSelection},
-		{title: "调试：面板", hint: "调用栈、变量与输出", run: func() { a.showBottom = true; a.bottomTab = "debug" }},
+		{title: "调试：面板", hint: "调用栈、变量与输出", run: func() { a.showBottomPanel("debug") }},
 		{title: "调试：生成 launch.json…", hint: "把调试器给的默认配置写进 .vscode/launch.json", run: a.dapWriteLaunchJSON},
 		{title: "调试：安装调试工具…", hint: "按调试器说明安装 dlv 等工具", run: func() {
-			a.showBottom, a.bottomTab = true, "debug"
+			a.showBottomPanel("debug")
 			a.debugInstallOpen = true
 		}},
 		{title: "Git：切换分支…", hint: "搜索分支与 Git 操作", run: func() { a.branchMenuOpen = true; a.loadBranches() }},
 		{title: "Git：新建分支…", hint: "创建并切换到一个新分支", run: func() { a.branchPrompt = &branchPrompt{} }},
 		{title: "Git：新建 Worktree…", hint: "为新分支或现有分支创建独立工作目录", run: a.openWorktreePrompt},
 		{title: "环境：打开 Dev Container…", hint: "读取 .devcontainer/devcontainer.json，启动容器并连接", run: a.chooseDevcontainer},
-		{title: "环境：端口转发", hint: "把容器或远程主机的端口带到本机", run: func() { a.showBottom = true; a.bottomTab = "ports" }},
+		{title: "环境：端口转发", hint: "把容器或远程主机的端口带到本机", run: func() { a.showBottomPanel("ports") }},
 		{title: "Git：检出标签或修订…", hint: "检出标签、提交或远程分支", run: func() { a.revisionPrompt = &revisionPrompt{} }},
 	}
 	if a.active() != nil {
@@ -185,40 +184,65 @@ func (a *app) runPaletteCommand(matches []command, index int) {
 	matches[index].run()
 }
 
+// Keep the results and their scroll position with the search field. A new
+// query starts at the first match. The list handles keys when it has focus.
+func pickerList(input ui.Element, query string, selected *int, count int) *ui.ListState {
+	type results struct {
+		query string
+		list  ui.ListState
+	}
+	r := ui.Local(input, "results", func() results { return results{} })
+	if r.list.Selected == nil || r.query != query {
+		*selected = 0
+		r.query, r.list = query, ui.ListState{Selected: selected}
+	}
+	if *selected < 0 || *selected >= count {
+		r.list.Choose(max(0, min(*selected, count-1)))
+	}
+	if count > 0 {
+		switch {
+		case input.Shortcut(0, ui.KeyDown):
+			r.list.Choose(min(*selected+1, count-1))
+		case input.Shortcut(0, ui.KeyUp):
+			r.list.Choose(max(*selected-1, 0))
+		default:
+			return &r.list
+		}
+		r.list.ScrollIntoView(*selected)
+	}
+	return &r.list
+}
+
+func pickerSubmitted(input, list ui.Element, selected, count int) bool {
+	return selected >= 0 && selected < count && (input.Submitted() || list.Submitted())
+}
+
 func (a *app) paletteView(c *ui.Context, p palette) {
 	if !a.paletteOpen {
 		return
 	}
 	matches := matchCommands(a.commands(), a.paletteQuery, a.commandUses)
-	if a.paletteQuery != a.paletteShown {
-		a.paletteShown = a.paletteQuery
-		a.paletteSelected = 0
-		a.paletteList = ui.ListState{}
-	}
-	if a.paletteSelected >= len(matches) {
-		a.paletteSelected = max(0, len(matches)-1)
-	}
 	run := func(index int) {
 		if index >= 0 && index < len(matches) {
 			a.useCommand(matches[index].title)
 		}
 		a.runPaletteCommand(matches, index)
 	}
+	w, h := c.Size()
 	ui.Modal(c, &a.paletteOpen, func() {
-		ui.Column(c).Width(640).Padding(16).Gap(8).Children(func() {
+		ui.Column(c).Width(min(640, w-72)).Padding(16).Gap(8).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "命令面板").FontSize(13).FontWeight(650).Grow(1)
 				ui.Textf(c, "%d 条命令", len(matches)).FontSize(10).TextColor(p.muted)
 			})
-			ui.TextInput(c, &a.paletteQuery).FillWidth().Placeholder("搜索命令、类别或快捷键…").Label("命令面板").AutoFocus()
+			input := ui.TextInput(c, &a.paletteQuery).FillWidth().Placeholder("搜索命令、类别或快捷键…").Label("命令面板").AutoFocus()
 			if len(matches) == 0 {
 				ui.Text(c, "没有匹配的命令").FontSize(12).TextColor(p.muted)
 				ui.Text(c, "试试命令名称、类别或快捷键").FontSize(10).TextColor(p.muted)
 				return
 			}
-			state := &a.paletteList
-			state.Selected = &a.paletteSelected
-			state.KeepAccent = true
+			state := pickerList(input, a.paletteQuery, &a.paletteSelected, len(matches))
+			state.SelectionColor, state.SelectionTextColor = p.selected, p.text
 			state.Key = func(i int) any { return matches[i].title }
 			state.Label = func(i int) string { return matches[i].title }
 			list := ui.List(c, state, len(matches), func(i int) {
@@ -239,8 +263,8 @@ func (a *app) paletteView(c *ui.Context, p palette) {
 						}
 					})
 				})
-			}).MaxHeight(370)
-			if list.Submitted() {
+			}).MaxHeight(min(370, h-196))
+			if pickerSubmitted(input, list, a.paletteSelected, len(matches)) {
 				run(a.paletteSelected)
 			}
 			ui.Textf(c, "↑↓ 选择 · Enter 执行 · Esc 关闭 · %d 条结果", len(matches)).FontSize(10).TextColor(p.muted)

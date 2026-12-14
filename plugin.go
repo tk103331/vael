@@ -419,48 +419,40 @@ func (a *app) pluginStorageSet(name, key, value string) {
 // pluginPanel is the panel a plugin asked for: the tree it gave in its
 // last answer, drawn by the editor with its own parts.
 func (a *app) pluginPanel(c *ui.Context, p palette) {
-	name := a.pluginPanelPlugin
-	if name == "" {
-		for _, item := range a.plugins {
-			if item != nil && len(a.pluginViews[item.manifest.Name]) > 0 {
-				name = item.manifest.Name
-				break
-			}
+	var names []string
+	selected := ""
+	for _, item := range a.plugins {
+		if item == nil || item.disabled || !item.loaded {
+			continue
+		}
+		name := item.manifest.Name
+		if len(a.pluginViews[name]) == 0 {
+			continue
+		}
+		names = append(names, name)
+		if selected == "" || name == a.pluginPanelPlugin {
+			selected = name
 		}
 	}
-	if name == "" {
-		ui.Text(c, "还没有插件给出面板。").FontSize(11).TextColor(p.muted).Padding(10, 10)
+	a.pluginPanelPlugin = selected
+	if selected == "" {
+		ui.Text(c, "还没有插件给出面板。").FontSize(11).TextColor(p.muted).Padding(10)
 		return
 	}
-	a.pluginPanelPlugin = name
-	ui.Column(c).FillWidth().Gap(8).Padding(10).Children(func() {
-		var names []string
-		for _, item := range a.plugins {
-			if item != nil && len(a.pluginViews[item.manifest.Name]) > 0 {
-				names = append(names, item.manifest.Name)
-			}
-		}
-		if len(names) > 1 {
-			ui.Row(c).FillWidth().Gap(4).Children(func() {
-				for _, item := range names {
-					item := item
-					b := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(9).Label(item)
-					if item == name {
-						b.Background(p.selected)
-					} else if b.Hovered() {
-						b.Background(p.edge)
-					}
-					b.Children(func() {
-						ui.Text(c, item).FontSize(10).TextColor(p.text).SingleLine().Ellipsis("…")
-					})
-					if b.Clicked() {
-						a.pluginPanelPlugin = item
+	if len(names) > 1 {
+		ui.ScrollHorizontal(c).FillWidth().Height(36).Shrink(0).Children(func() {
+			ui.Row(c).Gap(4).Padding(4, 6).Children(func() {
+				for _, name := range names {
+					tab := quietRow(c.Key(name), name, name == selected, p).Tooltip(name)
+					revealTab(tab, name == selected)
+					if tab.Clicked() {
+						a.pluginPanelPlugin = name
 					}
 				}
 			})
-		}
-		a.pluginView(c, p, a.pluginViews[name])
-	})
+		})
+	}
+	a.pluginBody(c, p, a.pluginPanelPlugin, a.pluginViews[a.pluginPanelPlugin])
 }
 
 // pluginViewCommand runs what a button of a plugin's panel asks for.
@@ -474,7 +466,7 @@ func (a *app) pluginViewCommand(command string) {
 	}
 	if name := a.pluginPanelPlugin; name != "" {
 		for _, item := range a.plugins {
-			if item != nil && item.manifest.Name == name && item.loaded {
+			if item != nil && item.manifest.Name == name && item.loaded && !item.disabled {
 				a.runPluginCommand(item, command)
 				return
 			}
@@ -483,13 +475,16 @@ func (a *app) pluginViewCommand(command string) {
 	a.runPluginDemoCommand(command)
 }
 
+func pluginList(c *ui.Context, key string, rows func()) {
+	ui.Scroll(c).Key(key).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).FillWidth().Padding(0, 10, 0, 0).Gap(6).Children(rows)
+	})
+}
+
 // pluginSettings is the list of the plugins the editor found: what they
 // are, what went wrong, and whether they are on.
 func (a *app) pluginSettings(c *ui.Context, p palette) {
-	if !a.settingsCustomAllowed(settingsPlugin) {
-		return
-	}
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+	ui.Column(c).FillWidth().FillHeight().MinHeight(0).Gap(10).Children(func() {
 		if a.pluginSettingsTab != "installed" {
 			a.pluginSettingsTab = "market"
 		}
@@ -532,87 +527,89 @@ func (a *app) pluginSettings(c *ui.Context, p palette) {
 		if a.pluginErr != "" {
 			ui.Text(c, a.pluginErr).FontSize(10.5).TextColor(p.danger)
 		}
-		if len(a.plugins) == 0 {
-			ui.Text(c, "还没有插件。").FontSize(11.5).TextColor(p.muted)
-			return
-		}
-		for _, item := range a.plugins {
-			item := item
-			row := ui.ButtonBase(c).FillWidth().Padding(8, 6).Radius(6).Label("插件 " + item.manifest.Name)
-			if row.Hovered() {
-				row.Background(p.edge)
-			} else {
-				row.Background(p.wash)
+		pluginList(c, "installed", func() {
+			if len(a.plugins) == 0 {
+				ui.Text(c, "还没有插件。").FontSize(11.5).TextColor(p.muted)
+				return
 			}
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, item.manifest.Name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-						detail := strings.TrimSpace(item.manifest.Description)
-						if item.manifest.Version != "" {
-							if detail != "" {
-								detail += " · "
+			for _, item := range a.plugins {
+				item := item
+				row := ui.ButtonBase(c).FillWidth().Padding(8, 6).Radius(6).Label("插件 " + item.manifest.Name)
+				if row.Hovered() {
+					row.Background(p.edge)
+				} else {
+					row.Background(p.wash)
+				}
+				row.Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Text(c, item.manifest.Name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
+							detail := strings.TrimSpace(item.manifest.Description)
+							if item.manifest.Version != "" {
+								if detail != "" {
+									detail += " · "
+								}
+								detail += item.manifest.Version
 							}
-							detail += item.manifest.Version
+							if detail != "" {
+								ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
+							}
+						})
+						enabled := !item.disabled
+						if ui.Switch(c, &enabled).Label("启用插件 " + item.manifest.Name).Changed() {
+							a.setPluginDisabled(item.manifest.Name, !enabled)
+							a.loadPlugins()
 						}
-						if detail != "" {
-							ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
+						name := item.manifest.Name
+						if name == "" {
+							name = filepath.Base(item.dir)
+						}
+						if smallIconButton(c, trashIcon, "卸载插件 "+name, p) {
+							if err := a.uninstallPlugin(name); err != nil {
+								a.message, a.messageKind = err.Error(), "error"
+							} else {
+								a.message, a.messageKind = "已卸载 "+name, "success"
+							}
 						}
 					})
-					enabled := !item.disabled
-					if ui.Switch(c, &enabled).Label("启用插件 " + item.manifest.Name).Changed() {
-						a.setPluginDisabled(item.manifest.Name, !enabled)
-						a.loadPlugins()
+					if len(item.manifest.Capabilities) > 0 {
+						ui.Text(c, "能力："+strings.Join(item.manifest.Capabilities, "、")).
+							FontSize(9.5).TextColor(p.muted)
 					}
-					name := item.manifest.Name
-					if name == "" {
-						name = filepath.Base(item.dir)
+					if item.err != "" {
+						ui.Text(c, item.err).FontSize(10).TextColor(p.danger)
 					}
-					if smallIconButton(c, trashIcon, "卸载插件 "+name, p) {
-						if err := a.uninstallPlugin(name); err != nil {
-							a.message, a.messageKind = err.Error(), "error"
-						} else {
-							a.message, a.messageKind = "已卸载 "+name, "success"
+					if debuggers := item.manifest.Debuggers(); len(debuggers) > 0 {
+						var names []string
+						for _, debugger := range debuggers {
+							detail := debugger.Label + "（" + debugger.Type + "，" + debugger.Command
+							if len(debugger.Args) > 0 {
+								detail += " " + strings.Join(debugger.Args, " ")
+							}
+							detail += "）"
+							if debugger.Install != nil {
+								label := debugger.Install.Label
+								if label == "" && debugger.Install.Download != nil {
+									label = "从网址下载"
+								}
+								if label != "" {
+									detail += " · 安装：" + label
+								}
+							}
+							names = append(names, detail)
 						}
+						ui.Text(c, "调试器："+strings.Join(names, "；")).FontSize(9.5).TextColor(p.muted)
+					}
+					if len(item.manifest.Contributes.Commands) > 0 {
+						var names []string
+						for _, spec := range item.manifest.Contributes.Commands {
+							names = append(names, spec.Title)
+						}
+						ui.Text(c, "命令："+strings.Join(names, "、")).FontSize(9.5).TextColor(p.muted)
 					}
 				})
-				if len(item.manifest.Capabilities) > 0 {
-					ui.Text(c, "能力："+strings.Join(item.manifest.Capabilities, "、")).
-						FontSize(9.5).TextColor(p.muted)
-				}
-				if item.err != "" {
-					ui.Text(c, item.err).FontSize(10).TextColor(p.danger)
-				}
-				if debuggers := item.manifest.Debuggers(); len(debuggers) > 0 {
-					var names []string
-					for _, debugger := range debuggers {
-						detail := debugger.Label + "（" + debugger.Type + "，" + debugger.Command
-						if len(debugger.Args) > 0 {
-							detail += " " + strings.Join(debugger.Args, " ")
-						}
-						detail += "）"
-						if debugger.Install != nil {
-							label := debugger.Install.Label
-							if label == "" && debugger.Install.Download != nil {
-								label = "从网址下载"
-							}
-							if label != "" {
-								detail += " · 安装：" + label
-							}
-						}
-						names = append(names, detail)
-					}
-					ui.Text(c, "调试器："+strings.Join(names, "；")).FontSize(9.5).TextColor(p.muted)
-				}
-				if len(item.manifest.Contributes.Commands) > 0 {
-					var names []string
-					for _, spec := range item.manifest.Contributes.Commands {
-						names = append(names, spec.Title)
-					}
-					ui.Text(c, "命令："+strings.Join(names, "、")).FontSize(9.5).TextColor(p.muted)
-				}
-			})
-		}
+			}
+		})
 	})
 }
 

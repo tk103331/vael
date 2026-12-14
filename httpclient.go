@@ -134,26 +134,33 @@ func (a *app) runHTTPAtCursor() {
 	pos := tab.state.CursorPos()
 	req, err := parseHTTPFileRequest(tab.state.Buffer.String(), pos.Line)
 	if err != nil {
+		a.cancelHTTP()
+		a.httpDuration, a.httpRequestURL = 0, ""
 		a.httpError = err.Error()
 		a.httpStatus, a.httpResponse = "", ""
-		a.showBottom, a.bottomTab = true, "http-client"
+		a.showBottomPanel("http-client")
 		return
 	}
 	a.sendHTTPRequest(req)
 }
 
-func (a *app) sendHTTPRequest(spec httpFileRequest) {
-	ctx, cancel := context.WithTimeout(a.projectCtx, 45*time.Second)
+func (a *app) cancelHTTP() {
 	if a.httpCancel != nil {
 		a.httpCancel()
 	}
-	a.httpCancel = cancel
+	a.httpCancel, a.httpLoading = nil, false
 	a.httpRequestID++
+}
+
+func (a *app) sendHTTPRequest(spec httpFileRequest) {
+	a.cancelHTTP()
+	ctx, cancel := context.WithTimeout(a.projectCtx, 45*time.Second)
+	a.httpCancel = cancel
 	id, generation := a.httpRequestID, a.generation
 	a.httpLoading, a.httpError = true, ""
 	a.httpStatus, a.httpResponse, a.httpRequestURL = "", "", spec.method+" "+spec.url
 	a.httpDuration = 0
-	a.showBottom, a.bottomTab = true, "http-client"
+	a.showBottomPanel("http-client")
 	go func() {
 		started := time.Now()
 		request, err := http.NewRequestWithContext(ctx, spec.method, spec.url, strings.NewReader(spec.body))
@@ -189,15 +196,16 @@ func (a *app) sendHTTPRequest(spec httpFileRequest) {
 			}
 		}
 		duration := time.Since(started).Milliseconds()
+		if ctx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("请求超时")
+		}
+		cancel()
 		a.update(func() {
 			if id != a.httpRequestID || generation != a.generation {
 				return
 			}
 			a.httpLoading, a.httpCancel = false, nil
 			a.httpDuration = duration
-			if ctx.Err() != nil {
-				return
-			}
 			if err != nil {
 				a.httpError = err.Error()
 				return
@@ -207,39 +215,49 @@ func (a *app) sendHTTPRequest(spec httpFileRequest) {
 	}()
 }
 
+func (a *app) httpHeader(c *ui.Context, p palette) {
+	ui.Text(c, "HTTP Client").FontSize(12).FontWeight(700).TextColor(p.text).SingleLine().MinWidth(0).Ellipsis("…").Grow(1)
+	if a.httpLoading {
+		ui.Text(c, "请求中…").FontSize(11).TextColor(p.muted)
+		if iconButton(c, stopIcon, "取消请求", false, p) {
+			a.cancelHTTP()
+			a.httpStatus = "已取消"
+		}
+		return
+	}
+	if (a.httpRequestURL != "" || a.httpError != "") && iconButton(c, xCircleIcon, "清空响应", false, p) {
+		a.httpStatus, a.httpRequestURL, a.httpResponse, a.httpError, a.httpDuration = "", "", "", "", 0
+	}
+	if iconButton(c, playIcon, "运行当前请求", false, p) {
+		a.runHTTPAtCursor()
+	}
+}
+
 func (a *app) httpClientView(c *ui.Context, p palette) {
-	ui.Row(c).FillWidth().Height(32).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "HTTP Client").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
-		if a.httpRequestURL != "" {
-			ui.Text(c, a.httpRequestURL).FontSize(10.5).TextColor(p.muted).SingleLine().Ellipsis("…")
-		}
-		if a.httpLoading {
-			ui.Text(c, "请求中…").FontSize(10.5).TextColor(p.muted)
-			if iconButton(c, stopIcon, "取消请求", false, p) && a.httpCancel != nil {
-				a.httpCancel()
-				a.httpLoading, a.httpCancel = false, nil
+	if a.httpRequestURL != "" {
+		ui.Row(c).FillWidth().Height(26).Gap(6).Padding(0, 8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, a.httpRequestURL).FontSize(11).TextColor(p.muted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(a.httpRequestURL)
+			if a.httpStatus != "" {
+				color, status := p.muted, a.httpStatus
+				if status != "已取消" {
+					color = p.success
+					status += fmt.Sprintf(" · %d ms", a.httpDuration)
+				}
+				if strings.HasPrefix(status, "4") || strings.HasPrefix(status, "5") {
+					color = p.warn
+				}
+				ui.Text(c, status).MaxWidth(140).SingleLine().Ellipsis("…").Tooltip(status).FontSize(11).TextColor(color)
 			}
-		}
-		if a.httpStatus != "" {
-			color := p.accent
-			if strings.HasPrefix(a.httpStatus, "4") || strings.HasPrefix(a.httpStatus, "5") {
-				color = p.warn
-			}
-			ui.Text(c, a.httpStatus+fmt.Sprintf(" · %d ms", a.httpDuration)).FontSize(10.5).TextColor(color)
-		}
-	})
-	if a.httpError != "" {
-		ui.Text(c, a.httpError).FontSize(11).TextColor(p.warn).Padding(10, 8)
-		return
-	}
-	if a.httpResponse == "" {
-		ui.Column(c).FillWidth().Padding(10, 8).Gap(4).Children(func() {
-			ui.Text(c, "运行 .http 或 .rest 文件中的请求").FontSize(11.5).TextColor(p.text)
-			ui.Text(c, "将光标放在请求区块中，从命令面板运行「HTTP：运行当前请求」。支持 ### 区块、请求头、正文和 @变量。").FontSize(10.5).TextColor(p.muted)
 		})
-		return
 	}
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
-		ui.Text(c, a.httpResponse).Font("monospace").FontSize(11).TextColor(p.text).Padding(8, 10).LineHeight(1.45)
+	ui.Scroll(c).Key(a.httpRequestID).FillWidth().Grow(1).MinHeight(0).Padding(6, 10).Children(func() {
+		switch {
+		case a.httpError != "":
+			ui.Text(c, a.httpError).FillWidth().FontSize(11).TextColor(p.danger)
+		case a.httpResponse != "":
+			ui.Text(c, a.httpResponse).FillWidth().Font("monospace").FontSize(11).TextColor(p.text).LineHeight(1.45)
+		case a.httpRequestURL == "":
+			ui.Text(c, "打开 .http 或 .rest 文件，把光标放进请求区块，点击右上角运行。支持 ### 分隔、请求头、正文和 @变量。").FillWidth().FontSize(11).TextColor(p.muted)
+		}
 	})
 }

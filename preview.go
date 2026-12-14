@@ -130,7 +130,6 @@ func (a *app) openPreviewBinary(path string, preview bool, asImage bool) {
 			if preview && a.previewTarget != path {
 				return
 			}
-			delete(a.pendingCaret, path)
 			a.report(err)
 			if err != nil {
 				return

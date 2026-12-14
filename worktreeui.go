@@ -25,6 +25,7 @@ type worktreePrompt struct {
 	Pull         bool
 	PullRequest  string
 	Setup        string
+	setupEdited  bool
 	CopyIncludes bool
 	OpenAfter    bool
 	Error        string
@@ -78,19 +79,14 @@ func (a *app) worktreeName() string {
 
 // worktreeSwitcher is the title bar's worktree menu: the worktrees of the
 // repository, and the way to manage them.
-func (a *app) worktreeSwitcher(c *ui.Context, p palette) {
+func (a *app) worktreeSwitcher(c *ui.Context, p palette, compact bool) {
 	name := a.worktreeName()
 	label := "Worktree：" + name
-	b := ui.ButtonBase(c).Height(24).Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(label)
-	if b.Hovered() {
-		b.Background(p.edge)
+	if compact {
+		name = ""
 	}
-	b.Children(func() {
-		ui.Icon(c, branchIcon).Size(12, 12).TextColor(p.muted)
-		ui.Text(c, name).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-		ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
-	})
-	b.Tooltip("切换 Worktree · " + a.root)
+	b := titleSwitcher(c, p, label, name, func() { ui.Icon(c, branchIcon).Size(14, 14).Shrink(0).TextColor(p.muted) })
+	b.Tooltip(label + " · " + a.root)
 	if b.Clicked() {
 		a.worktreeMenuOpen = !a.worktreeMenuOpen
 		if a.worktreeMenuOpen {
@@ -101,75 +97,77 @@ func (a *app) worktreeSwitcher(c *ui.Context, p palette) {
 }
 
 func (a *app) worktreeMenu(c *ui.Context, p palette) {
-	ui.Column(c).Width(320).Padding(6).Gap(2).Children(func() {
+	titleMenu(c, 320).Children(func() {
 		ui.Row(c).FillWidth().Height(28).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "仓库 Worktree").FontSize(11.5).FontWeight(650).TextColor(p.text).Grow(1)
 			if iconButton(c, refreshIcon, "刷新 Worktree", a.worktreesLoading, p) {
 				a.loadWorktrees()
 			}
 		})
-		if a.worktreesLoading && len(a.worktrees) == 0 {
-			ui.Text(c, "正在读取 Worktree…").FontSize(10.5).TextColor(p.muted).Padding(4, 6)
-		}
-		if a.worktreesError != "" {
-			ui.Text(c, a.worktreesError).FontSize(10.5).TextColor(p.warn).Padding(4, 6)
-		}
-		root := filepath.Clean(a.root)
-		for i, worktree := range a.worktrees {
-			worktree, i := worktree, i
-			current := filepath.Clean(worktree.Path) == root
-			title := worktree.Branch
-			if title == "" && worktree.Detached {
-				title = "分离 HEAD " + shortHash(worktree.Head)
+		titleMenuList(c).Children(func() {
+			if a.worktreesLoading && len(a.worktrees) == 0 {
+				ui.Text(c, "正在读取 Worktree…").FontSize(10.5).TextColor(p.muted).Padding(4, 6)
 			}
-			if title == "" {
-				title = "未命名分支"
+			if a.worktreesError != "" {
+				ui.Text(c, a.worktreesError).FontSize(10.5).TextColor(p.warn).Padding(4, 6)
 			}
-			if i == 0 {
-				title = "主工作区 · " + title
-			}
-			if changes := a.worktreeChanges[worktree.Path]; changes > 0 {
-				title += fmt.Sprintf(" · %d 项更改", changes)
-			}
-			if worktree.Prunable {
-				title += " · 目录已丢失"
-			}
-			row := ui.ButtonBase(c).FillWidth().Height(40).Padding(0, 8).Gap(8).Radius(5).
-				AlignItems(ui.Center).Label("Worktree " + title)
-			if current {
-				row.Background(p.selected)
-			} else if row.Hovered() && !worktree.Prunable {
-				row.Background(p.edge)
-			}
-			row.Children(func() {
-				ui.Icon(c, branchIcon).Size(13, 13).Shrink(0).TextColor(p.muted)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					color := p.text
-					if worktree.Prunable {
-						color = p.muted
-					}
-					ui.Text(c, title).FontSize(11.5).TextColor(color).SingleLine().Ellipsis("…")
-					ui.Text(c, worktree.Path).Font("monospace").FontSize(9.5).TextColor(p.muted).
-						SingleLine().Ellipsis("…")
-				})
-				if worktree.Locked {
-					ui.Icon(c, lockIcon).Size(10, 10).Shrink(0).TextColor(p.warn)
+			root := filepath.Clean(a.root)
+			for i, worktree := range a.worktrees {
+				current := filepath.Clean(worktree.Path) == root
+				title := worktree.Branch
+				if title == "" && worktree.Detached {
+					title = "分离 HEAD " + shortHash(worktree.Head)
 				}
+				if title == "" {
+					title = "未命名分支"
+				}
+				if i == 0 {
+					title = "主工作区 · " + title
+				}
+				if changes := a.worktreeChanges[worktree.Path]; changes > 0 {
+					title += fmt.Sprintf(" · %d 项更改", changes)
+				}
+				if worktree.Prunable {
+					title += " · 目录已丢失"
+				}
+				row := ui.ButtonBase(c).FillWidth().Height(40).Padding(0, 8).Gap(8).Radius(5).
+					AlignItems(ui.Center).Label("Worktree " + title)
 				if current {
-					ui.Icon(c, checkIcon).Size(11, 11).Shrink(0).TextColor(p.accent)
+					row.Background(p.selected)
+				} else if row.Hovered() && !worktree.Prunable {
+					row.Background(p.edge)
 				}
-			})
-			if worktree.Prunable {
-				row.Tooltip("目录已丢失：" + worktree.Path)
-				continue
+				row.Children(func() {
+					ui.Icon(c, branchIcon).Size(13, 13).Shrink(0).TextColor(p.muted)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						color := p.text
+						if worktree.Prunable {
+							color = p.muted
+						}
+						ui.Text(c, title).FontSize(11.5).TextColor(color).SingleLine().Ellipsis("…").TruncateMiddle()
+						ui.Text(c, worktree.Path).Font("monospace").FontSize(9.5).TextColor(p.muted).
+							SingleLine().Ellipsis("…").TruncateMiddle()
+					})
+					if worktree.Locked {
+						ui.Icon(c, lockIcon).Size(10, 10).Shrink(0).TextColor(p.warn)
+					}
+					if current {
+						ui.Icon(c, checkIcon).Size(11, 11).Shrink(0).TextColor(p.accent)
+					}
+				})
+				if worktree.Prunable {
+					row.Tooltip("目录已丢失：" + worktree.Path)
+					continue
+				}
+				row.Tooltip(title + " · " + worktree.Path)
+				if row.Clicked() {
+					a.switchWorktree(worktree)
+				}
 			}
-			if row.Clicked() {
-				a.switchWorktree(worktree)
+			if len(a.worktrees) == 0 && !a.worktreesLoading && a.worktreesError == "" {
+				ui.Text(c, "没有可显示的 Worktree。").FontSize(10.5).TextColor(p.muted).Padding(4, 6)
 			}
-		}
-		if len(a.worktrees) == 0 && !a.worktreesLoading && a.worktreesError == "" {
-			ui.Text(c, "没有可显示的 Worktree。").FontSize(10.5).TextColor(p.muted).Padding(4, 6)
-		}
+		})
 		ui.Divider(c).Margin(4, 0)
 		a.environmentMenuItem(c, p, plusIcon, "新建 Worktree…", func() {
 			a.worktreeMenuOpen = false
@@ -239,7 +237,8 @@ func (a *app) switchWorktree(worktree workspace.Worktree) {
 }
 
 func (a *app) showWorktrees() {
-	a.showBottom, a.bottomTab, a.gitTab = true, "git", "worktrees"
+	a.showBottomPanel("git")
+	a.gitTab = "worktrees"
 	a.loadWorktrees()
 }
 
@@ -314,31 +313,31 @@ func (a *app) worktreeView(c *ui.Context, p palette) {
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(6).Padding(8).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "仓库 Worktree").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
-			if quiet(c, "新建…", a.gitBusy, p) {
+			if quietRow(c, "新建…", false, p).Disabled(a.gitBusy).Clicked() {
 				a.openWorktreePrompt()
 			}
 			if iconButton(c, refreshIcon, "刷新 Worktree", a.worktreesLoading, p) {
 				a.loadWorktrees()
 			}
 		})
-		ui.Text(c, "每个 worktree 有独立工作目录；移除前 Git 会检查未提交更改。").
-			FontSize(10.5).TextColor(p.muted)
-		if a.worktreesError != "" {
-			ui.Text(c, a.worktreesError).FontSize(11).TextColor(p.warn)
-		}
-		if prunable := a.prunableWorktrees(); prunable > 0 {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, "%d 条记录指向已丢失的目录。", prunable).FontSize(10.5).TextColor(p.warn).Grow(1)
-				if quiet(c, "清理记录", a.gitBusy, p) {
-					a.pruneWorktrees()
-				}
-			})
-		}
-		if a.worktreesLoading && len(a.worktrees) == 0 {
-			ui.Text(c, "正在读取 worktree…").FontSize(11).TextColor(p.muted)
-		}
 		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, "移除前 Git 会检查未提交的更改。").
+					FontSize(10.5).TextColor(p.muted)
+				if a.worktreesError != "" {
+					ui.Text(c, a.worktreesError).FontSize(11).TextColor(p.warn)
+				}
+				if prunable := a.prunableWorktrees(); prunable > 0 {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Textf(c, "%d 条记录指向已丢失的目录。", prunable).FontSize(10.5).TextColor(p.warn).Grow(1)
+						if quietRow(c, "清理记录", false, p).Disabled(a.gitBusy).Clicked() {
+							a.pruneWorktrees()
+						}
+					})
+				}
+				if a.worktreesLoading && len(a.worktrees) == 0 {
+					ui.Text(c, "正在读取 worktree…").FontSize(11).TextColor(p.muted)
+				}
 				for _, worktree := range a.worktrees {
 					a.worktreeRow(c, p, worktree)
 				}
@@ -368,14 +367,14 @@ func (a *app) worktreeRow(c *ui.Context, p palette, worktree workspace.Worktree)
 	if worktree.Prunable {
 		textColor = p.muted
 	}
-	ui.Row(c).FillWidth().Gap(8).Padding(7).Background(p.card).Radius(6).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(4).Padding(6).Background(p.card).Radius(6).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(142).Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 				title := label
 				if active {
 					title += " · 当前"
 				}
-				ui.Text(c, title).FontSize(11.5).FontWeight(650).TextColor(textColor).
+				ui.Text(c, title).Tooltip(title).MinWidth(0).TruncateMiddle().FontSize(11.5).FontWeight(650).TextColor(textColor).
 					SingleLine().Ellipsis("…")
 				if worktree.Locked {
 					ui.Icon(c, lockIcon).Size(10, 10).Shrink(0).TextColor(p.warn)
@@ -384,7 +383,7 @@ func (a *app) worktreeRow(c *ui.Context, p palette, worktree workspace.Worktree)
 					ui.Text(c, "目录已丢失").FontSize(9.5).Shrink(0).TextColor(p.warn)
 				}
 			})
-			ui.Text(c, worktree.Path).Font("monospace").FontSize(9.5).TextColor(p.muted).
+			ui.Text(c, worktree.Path).Tooltip(worktree.Path).TruncateMiddle().Font("monospace").FontSize(9.5).TextColor(p.muted).
 				SingleLine().Ellipsis("…")
 			if changes := a.worktreeChanges[worktree.Path]; changes > 0 && !worktree.Prunable {
 				ui.Textf(c, "%d 项未提交更改", changes).FontSize(9.5).TextColor(p.warn)
@@ -396,35 +395,37 @@ func (a *app) worktreeRow(c *ui.Context, p palette, worktree workspace.Worktree)
 					SingleLine().Ellipsis("…")
 			}
 		})
-		if worktree.Prunable {
-			if quiet(c, "清理记录", a.gitBusy, p) {
-				a.pruneWorktrees()
+		ui.Row(c).Gap(2).Wrap().AlignItems(ui.Center).Children(func() {
+			if worktree.Prunable {
+				if quietRow(c, "清理记录", false, p).Disabled(a.gitBusy).Clicked() {
+					a.pruneWorktrees()
+				}
+				return
 			}
-			return
-		}
-		if !active && !worktree.Bare && quiet(c, "打开", false, p) {
-			a.switchWorktree(worktree)
-		}
-		if !active && !worktree.Bare {
-			if iconButton(c, diffIcon, "与当前工作区比较", a.gitBusy, p) {
-				a.openWorktreeCompare(worktree)
+			if !active && !worktree.Bare && quiet(c, "打开", false, p) {
+				a.switchWorktree(worktree)
 			}
-			if iconButton(c, downloadIcon, "迁移未提交改动到当前工作区", a.gitBusy, p) {
-				a.migrateWorktreeChanges(worktree)
+			if !active && !worktree.Bare {
+				if iconButton(c, diffIcon, "与当前工作区比较", a.gitBusy, p) {
+					a.openWorktreeCompare(worktree)
+				}
+				if iconButton(c, downloadIcon, "迁移未提交改动到当前工作区", a.gitBusy, p) {
+					a.migrateWorktreeChanges(worktree)
+				}
 			}
-		}
-		if !worktree.Bare {
-			icon, tip := lockIcon, "锁定 Worktree"
-			if worktree.Locked {
-				icon, tip = unlockIcon, "解锁 Worktree"
+			if !worktree.Bare {
+				icon, tip := lockIcon, "锁定 Worktree"
+				if worktree.Locked {
+					icon, tip = unlockIcon, "解锁 Worktree"
+				}
+				if iconButton(c, icon, tip, a.gitBusy, p) {
+					a.setWorktreeLock(worktree, !worktree.Locked)
+				}
 			}
-			if iconButton(c, icon, tip, a.gitBusy, p) {
-				a.setWorktreeLock(worktree, !worktree.Locked)
+			if !active && !worktree.Bare && quietRow(c, "移除", false, p).Disabled(a.gitBusy || worktree.Locked).Clicked() {
+				a.removeWorktree(worktree)
 			}
-		}
-		if !active && !worktree.Bare && quiet(c, "移除", a.gitBusy || worktree.Locked, p) {
-			a.removeWorktree(worktree)
-		}
+		})
 	})
 }
 
@@ -485,7 +486,7 @@ func (a *app) openWorktreePrompt() {
 			return
 		}
 		a.update(func() {
-			if a.worktreePrompt == prompt {
+			if a.worktreePrompt == prompt && !prompt.setupEdited && !prompt.Loading {
 				prompt.Setup = strings.TrimSpace(text)
 			}
 		})
@@ -497,98 +498,62 @@ func (a *app) worktreePromptView(c *ui.Context, p palette) {
 	if prompt == nil {
 		return
 	}
-	open := true
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(520).Padding(22).Gap(12).Children(func() {
-			ui.Text(c, "新建 Worktree").FontSize(17).FontWeight(650)
-			ui.Text(c, "一个分支一个工作目录，可并行工作而不互相影响。").
-				FontSize(10.5).TextColor(p.muted)
-
-			ui.Row(c).FillWidth().Gap(4).Children(func() {
-				for _, mode := range []struct {
-					label    string
-					existing bool
-					detached bool
-					pull     bool
-				}{
-					{"新分支", false, false, false},
-					{"检出现有分支", true, false, false},
-					{"分离 HEAD", false, true, false},
-					{"PR/MR", false, false, true},
-				} {
-					mode := mode
-					selected := prompt.Existing == mode.existing && prompt.Detached == mode.detached && prompt.Pull == mode.pull
-					if quiet(c, mode.label, selected, p) && !prompt.Loading {
-						prompt.Existing, prompt.Detached, prompt.Pull = mode.existing, mode.detached, mode.pull
-					}
-				}
+	action := "创建"
+	if prompt.Loading {
+		action = "正在创建…"
+	}
+	submit, cancel := projectForm(c, p, "新建 Worktree", action, prompt.Error, prompt.Loading, func() bool {
+		mode := 0
+		switch {
+		case prompt.Existing:
+			mode = 1
+		case prompt.Detached:
+			mode = 2
+		case prompt.Pull:
+			mode = 3
+		}
+		if ui.Segmented(c, &mode, "新分支", "现有分支", "分离 HEAD", "PR/MR").FillEqually().Background(p.wash).Label("创建方式").Disabled(prompt.Loading).Changed() && !prompt.Loading {
+			prompt.Existing, prompt.Detached, prompt.Pull = mode == 1, mode == 2, mode == 3
+			prompt.Error = ""
+		}
+		field := func(label, description, placeholder string, value *string) (input ui.Element) {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, label).Width(76).Shrink(0).FontSize(12).TextColor(p.muted)
+				input = ui.TextInput(c.Key(value), value).Grow(1).MinWidth(0).Height(30).Padding(2, 8).Radius(5).
+					Placeholder(placeholder).Label(description).ReadOnly(prompt.Loading)
 			})
-
-			if prompt.Pull {
-				ui.TextInput(c, &prompt.PullRequest).FillWidth().Height(30).Padding(2, 8).Radius(5).
-					Placeholder("例如 123、#123 或 PR/MR 链接").Label("PR/MR 编号或链接").
-					ReadOnly(prompt.Loading)
-				ui.TextInput(c, &prompt.Name).FillWidth().Height(30).Padding(2, 8).Radius(5).
-					Placeholder("留空为 pr-编号").Label("目录名称（可选）").ReadOnly(prompt.Loading)
-			} else {
-				label := "分支名称"
-				placeholder := "例如 feature/search"
-				if prompt.Detached {
-					label = "目录名称"
-					placeholder = "留空按时间命名"
-				} else if prompt.Existing {
-					label = "现有分支"
-					placeholder = "例如 main"
-				}
-				ui.TextInput(c, &prompt.Name).FillWidth().Height(30).Padding(2, 8).Radius(5).
-					Placeholder(placeholder).Label(label).ReadOnly(prompt.Loading)
-				if !prompt.Existing {
-					ui.TextInput(c, &prompt.From).FillWidth().Height(30).Padding(2, 8).Radius(5).
-						Placeholder("留空使用当前 HEAD").Label("来源分支、标签或修订").ReadOnly(prompt.Loading)
-				}
-			}
-			ui.TextInput(c, &prompt.Location).FillWidth().Height(30).Padding(2, 8).Radius(5).
-				Placeholder("D:\\worktrees 或 /home/dev/worktrees").Label("位置（目录会创建在其下）").
-				ReadOnly(prompt.Loading)
-			ui.TextInput(c, &prompt.Setup).FillWidth().Height(30).Padding(2, 8).Radius(5).
-				Placeholder("例如 go mod download").Label("创建后运行（可选）").
-				ReadOnly(prompt.Loading)
-			ui.Text(c, ".vael/worktree-setup 中的命令会预填这里。").
-				FontSize(9.5).TextColor(p.muted)
-
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				if quiet(c, "复制 .worktreeinclude 中的忽略文件", prompt.CopyIncludes, p) && !prompt.Loading {
-					prompt.CopyIncludes = !prompt.CopyIncludes
-				}
-				ui.Text(c, "复制 .env、依赖等 Git 忽略的本地文件").
-					FontSize(9.5).TextColor(p.muted).Grow(1)
-			})
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				if quiet(c, "创建后打开", prompt.OpenAfter, p) && !prompt.Loading {
-					prompt.OpenAfter = !prompt.OpenAfter
-				}
-				ui.Text(c, "在当前环境中打开新的工作目录").FontSize(9.5).TextColor(p.muted).Grow(1)
-			})
-			if prompt.Error != "" {
-				ui.Text(c, prompt.Error).FontSize(11).TextColor(p.danger)
-			}
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c, "取消").Clicked() {
-					open = false
-				}
-				label := "创建"
-				if prompt.Loading {
-					label = "正在创建…"
-				}
-				if ui.PrimaryButton(c, label).Disabled(prompt.Loading).Clicked() {
-					a.createWorktreeFromPrompt()
-				}
-			})
+			return input
+		}
+		switch {
+		case prompt.Pull:
+			field("PR/MR 地址", "PR/MR 编号或链接", "例如 123、#123 或 PR/MR 链接", &prompt.PullRequest)
+			field("目录名称", "目录名称（可选）", "留空为 pr-编号", &prompt.Name)
+		case prompt.Detached:
+			field("目录名称", "目录名称", "留空按时间命名", &prompt.Name)
+		case prompt.Existing:
+			field("现有分支", "现有分支", "例如 main", &prompt.Name)
+		default:
+			field("分支名称", "分支名称", "例如 feature/search", &prompt.Name)
+		}
+		if !prompt.Existing && !prompt.Pull {
+			field("起始版本", "来源分支、标签或修订", "分支、标签或修订，留空使用当前 HEAD", &prompt.From)
+		}
+		field("父目录", "位置（目录会创建在其下）", "例如 /home/dev/worktrees", &prompt.Location).Tooltip(prompt.Location)
+		if field("创建后运行", "创建后运行（可选）", "可选，例如 go mod download", &prompt.Setup).Changed() {
+			prompt.setupEdited = true
+		}
+		ui.Text(c, "自动预填 .vael/worktree-setup 中的命令，留空则不执行。").FontSize(10.5).TextColor(p.muted)
+		ui.Row(c).FillWidth().Wrap().Gap(16).Children(func() {
+			ui.Checkbox(c, &prompt.CopyIncludes, "复制 .worktreeinclude 中的忽略文件").Disabled(prompt.Loading).Tooltip("复制 .env、依赖等 Git 忽略的本地文件")
+			ui.Checkbox(c, &prompt.OpenAfter, "创建后打开").Disabled(prompt.Loading).Tooltip("在当前环境中打开新的工作目录")
 		})
+		return false
 	})
-	if !open {
+	if cancel {
 		a.worktreePrompt = nil
+	}
+	if submit {
+		a.createWorktreeFromPrompt()
 	}
 }
 

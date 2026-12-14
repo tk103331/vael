@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"vael/internal/core"
+	"vael/internal/workspace"
 )
 
 func (a *app) update(fn func(), dropped ...func()) {
@@ -53,6 +54,11 @@ func (a *app) finishConnection() {
 	a.connecting = false
 }
 func (a *app) resetProjectRequests() {
+	a.cancelProjectRequests()
+	a.projectCtx, a.projectCancel = context.WithCancel(context.Background())
+}
+
+func (a *app) cancelProjectRequests() {
 	if a.projectCancel != nil {
 		a.projectCancel()
 	}
@@ -66,21 +72,21 @@ func (a *app) resetProjectRequests() {
 		a.todoCancel()
 		a.todoCancel = nil
 	}
-	if a.httpCancel != nil {
-		a.httpCancel()
-		a.httpCancel = nil
+	a.stopTask()
+	if a.httpLoading {
+		a.httpStatus = "已取消"
 	}
-	if a.httpCancel != nil {
-		a.httpCancel()
-		a.httpCancel = nil
-	}
-	a.httpRequestID++
-	a.httpLoading = false
+	a.cancelHTTP()
+	a.searchCancel, a.indexCancel = nil, nil
+	a.onSymbols = nil
+	clear(a.reading)
+	a.branchCancel, a.commitCancel, a.logCancel, a.logDetailCancel = nil, nil, nil, nil
+	a.symbolsLoading, a.replacing = false, false
+	a.branchesLoading, a.commitsLoading, a.logLoading, a.logDetailLoading = false, false, false, false
 	a.todoRequest++
 	a.todoLoading = false
-	a.todoMatches = nil
+	a.todoResults = workspace.SearchResults{}
 	a.todoError = ""
-	a.projectCtx, a.projectCancel = context.WithCancel(context.Background())
 	a.loading = map[string]bool{}
 	a.refreshing, a.gitBusy, a.indexing, a.searching = false, false, false, false
 }
@@ -128,11 +134,7 @@ func (a *app) watchBackend(backend *core.Client) {
 			a.generation++
 			a.reconnectOff = false
 			a.scheduleReconnect(time.Second, 1)
-			if a.projectCancel != nil {
-				a.projectCancel()
-			}
-			a.loading = map[string]bool{}
-			a.refreshing, a.gitBusy, a.indexing, a.searching = false, false, false, false
+			a.cancelProjectRequests()
 			for _, f := range a.tabs {
 				f.saving = false
 			}
@@ -220,6 +222,15 @@ func (a *app) installReconnected(backend *core.Client) {
 	a.resetProjectRequests()
 	a.backend = backend
 	a.disconnected, a.connectionError = false, ""
+	// The old listeners belong to the canceled project context. Rebind the
+	// same loopback ports to the new core, preserving explicit stop actions.
+	previousForwards := a.forwards
+	a.closeAllForwards()
+	for _, f := range previousForwards {
+		if err := a.addPortForward(f.LocalPort, f.RemoteHost, f.RemotePort); err != nil {
+			a.report(err)
+		}
+	}
 	a.cancelReconnectTimer()
 	for _, f := range a.tabs {
 		f.saving = false
@@ -277,6 +288,7 @@ func (a *app) reconnect() {
 }
 func (a *app) shutdown() {
 	a.closed.Store(true)
+	a.closeAllForwards()
 	a.cancelConnection()
 	a.cancelReconnectTimer()
 	if a.projectCancel != nil {

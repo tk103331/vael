@@ -55,7 +55,7 @@ type logDetail struct {
 // loadLog reads the commits of the repository, filtered by the branch, the
 // date and the path of the toolbar.
 func (a *app) loadLog() {
-	if a.repo == nil || a.logLoading {
+	if a.disconnected || a.repo == nil {
 		return
 	}
 	if a.logCancel != nil {
@@ -87,21 +87,23 @@ func (a *app) loadLog() {
 		}
 		output, err := backend.Git(ctx, root, args...)
 		a.update(func() {
-			if generation != a.generation {
+			defer cancel()
+			if generation != a.generation || ctx.Err() != nil {
 				return
 			}
-			a.logLoading = false
-			a.logCancel = nil
-			if ctx.Err() != nil {
-				return
+			a.logLoading, a.logCancel = false, nil
+			if a.logDetailCancel != nil {
+				a.logDetailCancel()
 			}
+			a.logDetail, a.logDetailCancel, a.logDetailLoading, a.logDetailHash = nil, nil, false, ""
+			a.logShown, a.logShownKey = nil, ""
 			a.report(err)
 			if err != nil {
 				a.logLoaded = true
+				a.logCommits, a.logSelected = nil, -1
 				return
 			}
 			a.logCommits = parseLog(output)
-			a.logShownKey = ""
 			a.logLoaded = true
 			if a.logSelected >= len(a.logCommits) {
 				a.logSelected = -1
@@ -313,14 +315,12 @@ func (a *app) loadLogDetail(hash string) {
 		body, _ := backend.Git(ctx, root, "show", "-s", "--pretty=format:%B", hash)
 		branches, _ := backend.Git(ctx, root, "branch", "-a", "--contains", hash, "--format=%(refname:short)")
 		a.update(func() {
-			if generation != a.generation || a.logDetailHash != hash {
+			defer cancel()
+			if generation != a.generation || ctx.Err() != nil || a.logDetailHash != hash {
 				return
 			}
 			a.logDetailLoading = false
 			a.logDetailCancel = nil
-			if ctx.Err() != nil {
-				return
-			}
 			a.report(filesErr)
 			detail := &logDetail{Body: strings.TrimSpace(body)}
 			seen := map[string]bool{}
@@ -358,22 +358,22 @@ func (a *app) logMatches(commit logCommit) bool {
 					return re.MatchString(text)
 				}
 			}
-			return logContains(text, query, a.logCase)
+			return containsText(text, query, a.logCase)
 		}
 		if !match(commit.Subject) && !match(commit.Hash) && !match(commit.Author) {
 			return false
 		}
 	}
 	author := strings.TrimSpace(a.logAuthor)
-	if author != "" && !logContains(commit.Author, author, false) {
+	if author != "" && !containsText(commit.Author, author, false) {
 		return false
 	}
 	return true
 }
 
-// logContains reports whether text has needle, ignoring case unless the
+// containsText reports whether text has needle, ignoring case unless the
 // toolbar asks otherwise.
-func logContains(text, needle string, sensitive bool) bool {
+func containsText(text, needle string, sensitive bool) bool {
 	if sensitive {
 		return strings.Contains(text, needle)
 	}
@@ -580,8 +580,8 @@ func logCodeColor(code string, p palette) ui.Color {
 
 // logRow is a commit of the log: its lanes, its branches, its subject, its
 // author and its date.
-func (a *app) logRow(c *ui.Context, p palette, commit logCommit) {
-	row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 6).Gap(6).AlignItems(ui.Center).Label(commit.Subject)
+func (a *app) logRow(c *ui.Context, p palette, commit logCommit, compact bool) {
+	row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 6).Gap(6).AlignItems(ui.Center).Label(commit.Subject).Tooltip(commit.Subject + " · " + commit.Author + " · " + commit.Date + " " + commit.Refs)
 	switch {
 	case commit.Row == a.logSelected:
 		row.Background(p.edge)
@@ -600,9 +600,12 @@ func (a *app) logRow(c *ui.Context, p palette, commit logCommit) {
 		}
 		// The subject takes the room the other columns leave, and never
 		// asks for more than the row can give.
-		ui.Box(c).Grow(1).MinWidth(110).Children(func() {
+		ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 			ui.Text(c, commit.Subject).FontSize(12).TextColor(color).FillWidth().SingleLine().Ellipsis("…")
 		})
+		if compact {
+			return
+		}
 		if refs := logRefs(commit.Refs); len(refs) > 0 {
 			ui.Row(c).Width(104).Shrink(1).MinWidth(40).Gap(4).AlignItems(ui.Center).Children(func() {
 				logChip(c, p, refs[0])
@@ -647,10 +650,11 @@ func (a *app) logRow(c *ui.Context, p palette, commit logCommit) {
 // logSearchField is the text filter of the toolbar, with the flags that
 // make it a regular expression or case-sensitive.
 func (a *app) logSearchField(c *ui.Context, p palette) {
-	ui.Row(c).Grow(1).MinWidth(140).MaxWidth(380).Height(28).Padding(0, 6).Gap(5).Radius(6).
+	ui.Row(c).Grow(1).MinWidth(104).MaxWidth(340).Height(28).Padding(0, 6).Gap(5).Radius(6).
 		Background(p.wash).Border(1, p.edge).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, searchIcon).Size(13, 13).TextColor(p.muted)
-		ui.TextInputBase(c, &a.logQuery).Grow(1).MinWidth(60).Height(24).Placeholder("文本或哈希").Label("搜索提交")
+		input := ui.TextInputBase(c, &a.logQuery).Grow(1).MinWidth(0).Height(24).Placeholder("文本或哈希").Label("搜索提交")
+		a.panelInput(c, "git", input)
 		a.logFlag(c, p, ".*", "正则表达式", &a.logRegex)
 		a.logFlag(c, p, "Cc", "区分大小写", &a.logCase)
 	})
@@ -684,14 +688,14 @@ func (a *app) logFilterButton(c *ui.Context, p palette, label, value string, set
 		text = label + "：" + value
 		color = p.text
 	}
-	b := ui.ButtonBase(c).Height(26).Padding(0, 7).Radius(5).Gap(4).AlignItems(ui.Center).Label(text)
+	b := ui.ButtonBase(c).MaxWidth(150).Tooltip(text).Height(26).Padding(0, 7).Radius(5).Gap(4).AlignItems(ui.Center).Label(text)
 	if *open {
 		b.Background(p.selected)
 	} else if b.Hovered() {
 		b.Background(p.edge)
 	}
 	b.Children(func() {
-		ui.Text(c, text).FontSize(12).TextColor(color).SingleLine().Ellipsis("…")
+		ui.Text(c, text).MinWidth(0).FontSize(12).TextColor(color).SingleLine().Ellipsis("…")
 		ui.Icon(c, chevronDownIcon).Size(9, 9).TextColor(p.muted)
 	})
 	if b.Clicked() {
@@ -709,7 +713,7 @@ func (a *app) logOption(c *ui.Context, p palette, text string, selected bool, fn
 		b.Background(p.edge)
 	}
 	b.Children(func() {
-		ui.Text(c, text).FontSize(11.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
+		ui.Text(c, text).FontSize(11.5).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 		if selected {
 			ui.Icon(c, checkIcon).Size(11, 11).TextColor(p.accent)
 		}
@@ -730,10 +734,10 @@ func (a *app) logBranchFilter(c *ui.Context, p palette) {
 		label = a.logBranch
 	}
 	a.logFilterButton(c, p, "分支", label, a.logBranch != "", &a.logBranchOpen, func() {
-		if len(a.branches) == 0 && !a.branchesLoading {
+		if a.branches == nil && !a.branchesLoading {
 			a.loadBranches()
 		}
-		ui.Column(c).Width(240).Padding(4).Gap(1).Children(func() {
+		panelOptions(c, 240).Children(func() {
 			choose := func(value string) {
 				a.logBranch = value
 				a.logBranchOpen = false
@@ -742,11 +746,12 @@ func (a *app) logBranchFilter(c *ui.Context, p palette) {
 			}
 			a.logOption(c, p, "当前分支", a.logBranch == "", func() { choose("") })
 			a.logOption(c, p, "所有分支", a.logBranch == "all", func() { choose("all") })
-			if len(a.branches) > 0 {
+			if len(a.branches)+len(a.remoteBranches) > 0 {
 				ui.Divider(c)
-				for _, name := range a.branches {
-					name := name
-					a.logOption(c, p, name, a.logBranch == name, func() { choose(name) })
+				for _, branches := range [][]string{a.branches, a.remoteBranches} {
+					for _, name := range branches {
+						a.logOption(c, p, name, a.logBranch == name, func() { choose(name) })
+					}
 				}
 			}
 		})
@@ -854,7 +859,7 @@ func (a *app) logDetailView(c *ui.Context, p palette) {
 		if a.logDetailLoading {
 			ui.Text(c, "正在读取…").FontSize(11).TextColor(p.muted).Padding(8)
 		}
-		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+		ui.Scroll(c).Key(commit.Hash).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Children(func() {
 				if a.logDetail != nil && len(a.logDetail.Files) == 0 && !a.logDetailLoading {
 					ui.Text(c, "没有文件变更").FontSize(11).TextColor(p.muted).Padding(8)
@@ -872,39 +877,37 @@ func (a *app) logDetailView(c *ui.Context, p palette) {
 						}
 					}
 				}
-			})
-		})
-		ui.Divider(c)
-		ui.Scroll(c).FillWidth().MaxHeight(170).Children(func() {
-			ui.Column(c).FillWidth().Padding(8).Gap(5).Children(func() {
-				ui.Text(c, commit.Subject).FontSize(11.5).FontWeight(600).TextColor(p.text)
-				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-					hash := commit.Hash
-					if len(hash) > 8 {
-						hash = hash[:8]
-					}
-					ui.Text(c, hash).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
-					if smallIconButton(c, copyIcon, "复制哈希", p) {
-						mygo.Clipboard.WriteText(commit.Hash)
-					}
-					ui.Box(c).Grow(1)
-				})
-				ui.Text(c, commit.Author+" · "+commit.Date).FontSize(10).TextColor(p.muted)
-				if a.logDetail != nil && len(a.logDetail.Branches) > 0 {
+				ui.Divider(c)
+				ui.Column(c).FillWidth().Padding(8).Gap(5).Children(func() {
+					ui.Text(c, commit.Subject).FontSize(11.5).FontWeight(600).TextColor(p.text)
 					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "包含于").FontSize(10).TextColor(p.muted).Shrink(0)
-						for _, name := range a.logDetail.Branches {
-							name := name
-							ui.Box(c).Height(16).MaxWidth(110).Shrink(1).Padding(0, 5).Radius(3).
-								Background(p.edge).Center().Children(func() {
-								ui.Text(c, name).FontSize(9.5).TextColor(p.accent).SingleLine().Ellipsis("…")
-							})
+						hash := commit.Hash
+						if len(hash) > 8 {
+							hash = hash[:8]
 						}
+						ui.Text(c, hash).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+						if smallIconButton(c, copyIcon, "复制哈希", p) {
+							mygo.Clipboard.WriteText(commit.Hash)
+						}
+						ui.Box(c).Grow(1)
 					})
-				}
-				if a.logDetail != nil && a.logDetail.Body != "" {
-					ui.Text(c, a.logDetail.Body).FontSize(10.5).TextColor(p.muted)
-				}
+					ui.Text(c, commit.Author+" · "+commit.Date).FontSize(10).TextColor(p.muted)
+					if a.logDetail != nil && len(a.logDetail.Branches) > 0 {
+						ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "包含于").FontSize(10).TextColor(p.muted).Shrink(0)
+							for _, name := range a.logDetail.Branches {
+								name := name
+								ui.Box(c).Height(16).MaxWidth(110).Shrink(1).Padding(0, 5).Radius(3).
+									Background(p.edge).Center().Children(func() {
+									ui.Text(c, name).FontSize(9.5).TextColor(p.accent).SingleLine().Ellipsis("…")
+								})
+							}
+						})
+					}
+					if a.logDetail != nil && a.logDetail.Body != "" {
+						ui.Text(c, a.logDetail.Body).FontSize(10.5).TextColor(p.muted)
+					}
+				})
 			})
 		})
 	})
@@ -963,16 +966,10 @@ func (a *app) logFileRow(c *ui.Context, p palette, group logFileGroup, file logF
 	}
 }
 
-// showLog opens the Git log in the tool window at the bottom, with room
-// for its graph.
 func (a *app) showLog() {
-	a.showBottom = true
-	a.bottomTab = "git"
+	a.showBottomPanel("git")
 	a.gitTab = "log"
-	if a.editorShare > 55 {
-		a.editorShare = 52
-	}
-	if !a.logLoaded {
+	if !a.logLoaded && !a.logLoading {
 		a.loadLog()
 	}
 }
@@ -984,7 +981,8 @@ func (a *app) logView(c *ui.Context, p palette) {
 	if a.gitTab == "" {
 		a.gitTab = "log"
 	}
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+	body := ui.Column(c).FillWidth().Grow(1).MinHeight(0)
+	body.Children(func() {
 		if a.gitTab == "worktrees" {
 			a.worktreeView(c, p)
 			return
@@ -996,12 +994,14 @@ func (a *app) logView(c *ui.Context, p palette) {
 		if !a.logLoaded && !a.logLoading {
 			a.loadLog()
 		}
-		if !a.logBranchHidden {
-			ui.SplitPercent(c, &a.logBranchShare, func() { a.logBranchPanel(c, p) }, func() { a.logMainPanel(c, p) }).
-				FillWidth().Grow(1).MinHeight(0)
+		width := body.Bounds().W
+		canSplit := width == 0 || width >= 610
+		if !a.logBranchHidden && canSplit {
+			ui.SplitPercent(c, &a.logBranchShare, func() { a.logBranchPanel(c, p) }, func() { a.logMainPanel(c, p, true) }).
+				SplitLimits(ui.SplitLimits{FirstMin: 124, SecondMin: 460}).FillWidth().Grow(1).MinHeight(0)
 			return
 		}
-		a.logMainPanel(c, p)
+		a.logMainPanel(c, p, canSplit)
 	})
 }
 
@@ -1022,43 +1022,62 @@ func (a *app) gitPanelHeader(c *ui.Context, p palette) {
 	if len(a.worktrees) > 0 {
 		label = "Worktree " + strconv.Itoa(len(a.worktrees))
 	}
-	if quiet(c, label, a.gitTab == "worktrees", p) {
+	if quietRow(c, label, a.gitTab == "worktrees", p).MinWidth(0).Shrink(1).Tooltip(label).Clicked() {
 		a.gitTab = "worktrees"
 		a.loadWorktrees()
 	}
 	ui.Box(c).Grow(1)
 }
 
-func (a *app) logMainPanel(c *ui.Context, p palette) {
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-		ui.Row(c).FillWidth().Height(40).Padding(0, 8).Gap(4).AlignItems(ui.Center).Children(func() {
-			if iconButton(c, chevronLeftIcon, "隐藏分支面板", a.logBranchHidden, p) {
+func (a *app) logMainPanel(c *ui.Context, p palette, canSplit bool) {
+	body := ui.Column(c).Fill().MinWidth(0).MinHeight(0)
+	width := body.Bounds().W
+	compact := width > 0 && width < 460
+	details := ui.Local(body, "compactDetail", func() bool { return false })
+	filters := func() {
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(30).Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				a.logBranchFilter(c, p)
+				a.logAuthorFilter(c, p)
+				a.logSinceFilter(c, p)
+				a.logPathFilter(c, p)
+			})
+		})
+	}
+	body.Children(func() {
+		ui.Row(c).FillWidth().Height(34).Shrink(0).Padding(0, 4).Gap(2).AlignItems(ui.Center).Children(func() {
+			if canSplit && iconButton(c, chevronLeftIcon, "隐藏分支面板", a.logBranchHidden, p) {
 				a.logBranchHidden = !a.logBranchHidden
 			}
 			a.logSearchField(c, p)
-			a.logBranchFilter(c, p)
-			a.logAuthorFilter(c, p)
-			a.logSinceFilter(c, p)
-			a.logPathFilter(c, p)
-			ui.Box(c).Grow(1)
+			if !compact {
+				filters()
+			}
 			if iconButton(c, refreshIcon, "刷新日志", false, p) {
 				a.loadLog()
 			}
 			if iconButton(c, graphIcon, "显示提交图", a.logGraphOn, p) {
 				a.logGraphOn = !a.logGraphOn
 			}
-			if iconButton(c, eyeIcon, "显示提交详情", a.logDetailOn, p) {
-				a.logDetailOn = !a.logDetailOn
+			toggle := &a.logDetailOn
+			if compact {
+				toggle = details
+			}
+			if iconButton(c, eyeIcon, "显示提交详情", *toggle, p) {
+				*toggle = !*toggle
 			}
 		})
+		if compact && !*details {
+			ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(0, 4).Children(filters)
+		}
 		ui.Divider(c)
 		list := func() {
-			ui.Scroll(c).FillHeight().Grow(1).MinWidth(0).Children(func() {
+			ui.Scroll(c).Key(a.logQuery + "\x00" + a.logAuthor).FillWidth().Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 				ui.Column(c).FillWidth().Children(func() {
 					shown := 0
 					for _, commit := range a.logShownCommits() {
 						shown++
-						a.logRow(c, p, commit)
+						a.logRow(c, p, commit, compact || width < 650)
 					}
 					if a.logLoading && shown == 0 {
 						ui.Text(c, "正在读取提交…").FontSize(11).TextColor(p.muted).Padding(10)
@@ -1068,11 +1087,13 @@ func (a *app) logMainPanel(c *ui.Context, p palette) {
 				})
 			})
 		}
-		if a.logDetailOn {
+		if compact && *details {
+			ui.Box(c).FillWidth().Grow(1).MinHeight(0).Children(func() { a.logDetailView(c, p) })
+		} else if !compact && a.logDetailOn {
 			// The detail panel takes its share of the room, on the
 			// right, and the divider between them can be dragged.
 			ui.SplitPercent(c, &a.logShare, list, func() { a.logDetailView(c, p) }).
-				FillWidth().FillHeight().MinWidth(0)
+				SplitLimits(ui.SplitLimits{FirstMin: 220, SecondMin: 180}).FillWidth().Grow(1).MinWidth(0).MinHeight(0)
 		} else {
 			list()
 		}
@@ -1109,7 +1130,7 @@ func (a *app) logBranchPanel(c *ui.Context, p palette) {
 	if a.repo == nil {
 		return
 	}
-	if len(a.branches) == 0 && len(a.remoteBranches) == 0 && !a.branchesLoading {
+	if a.branches == nil && !a.branchesLoading {
 		a.loadBranches()
 	}
 	query := strings.ToLower(strings.TrimSpace(a.logBranchQuery))

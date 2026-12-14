@@ -11,6 +11,71 @@ import (
 	"vael/internal/workspace"
 )
 
+func TestTitleMenusScrollWithinWindow(t *testing.T) {
+	for _, tc := range []struct {
+		menu, first, last, fixed string
+	}{
+		{"environment", "Server 0", "Server 25", "管理工作环境…"},
+		{"worktree", "Worktree 主工作区 · main", "Worktree topic-25", "管理 Worktree…"},
+		{"project", "切换项目：/projects/app-0", "切换项目：/projects/app-5", "新建项目…"},
+		{"branch", "本地分支", "origin/topic-25", "搜索分支"},
+	} {
+		t.Run(tc.menu, func(t *testing.T) {
+			a, _ := testDispatchApp(t)
+			a.root = "/projects/main"
+			a.repo = &workspace.Repository{Root: a.root, Branch: "main"}
+			a.worktrees = []workspace.Worktree{{Path: a.root, Branch: "main"}}
+			for i := range 26 {
+				name := "topic-" + itoa(i)
+				a.worktrees = append(a.worktrees, workspace.Worktree{Path: "/trees/" + name, Branch: name})
+				a.remoteBranches = append(a.remoteBranches, "origin/"+name)
+				a.environments.Profiles = append(a.environments.Profiles, workspace.Environment{Name: "Server " + itoa(i), Kind: "ssh", Target: name})
+				a.environments.Recent = append(a.environments.Recent, workspace.Environment{Root: "/projects/app-" + itoa(i)})
+			}
+			a.envMenuOpen, a.worktreeMenuOpen = tc.menu == "environment", tc.menu == "worktree"
+			a.projectMenuOpen, a.branchMenuOpen = tc.menu == "project", tc.menu == "branch"
+			a.branchRemoteOpen = true
+			tt := ui.NewTester(a.view, 640, 380)
+			tt.Frame()
+			tt.Frame()
+			first, ok := tt.Find(tc.first)
+			fixed, visible := tt.Find(tc.fixed)
+			if !ok || !visible || first.H < 20 || fixed.H < 24 || fixed.Y+fixed.H > 380 {
+				t.Fatalf("menu clipped: first=%+v fixed=%+v", first, fixed)
+			}
+			tt.Scroll(first.X+10, first.Y+10, 0, 4000)
+			tt.Frame()
+			if after, ok := tt.Find(tc.fixed); !ok || after != fixed {
+				t.Errorf("%s moved with the list: %+v -> %+v", tc.fixed, fixed, after)
+			}
+			if last, ok := tt.Find(tc.last); !ok || last.H < 24 || last.Y+last.H > 380 || last.Y < fixed.Y+fixed.H && last.Y+last.H > fixed.Y {
+				t.Errorf("last item clipped or overlapping actions: %+v", last)
+			}
+			switch tc.menu {
+			case "branch":
+				a.branchQuery = "topic-0"
+				tt.Frame()
+				if hit, ok := tt.Find("origin/topic-0"); !ok || hit.H < 24 {
+					t.Errorf("search kept stale scroll offset: %+v", hit)
+				}
+			case "environment":
+				if err := tt.Click(tc.fixed); err != nil || !a.settingsOpen || a.settingsSection != settingsEnv {
+					t.Fatalf("environment settings not reachable: %v", err)
+				}
+			case "worktree":
+				if err := tt.Click(tc.fixed); err != nil || !a.showBottom || a.gitTab != "worktrees" {
+					t.Fatalf("worktree management not reachable: %v", err)
+				}
+			case "project":
+				if err := tt.Click(tc.fixed); err != nil || a.projectPrompt == nil {
+					t.Fatalf("new project not reachable: %v", err)
+				}
+			}
+
+		})
+	}
+}
+
 func TestProjectSwitcherOpensARecentProject(t *testing.T) {
 	a, queue := testDispatchApp(t)
 	first := t.TempDir()
@@ -28,7 +93,8 @@ func TestProjectSwitcherOpensARecentProject(t *testing.T) {
 		t.Fatal("the switcher did not open")
 	}
 	tt.Frame()
-	if err := tt.Click(filepath.Base(second)); err != nil {
+	// The welcome page behind the menu can show the same project name.
+	if err := tt.Click("切换项目：" + second); err != nil {
 		t.Fatal(err)
 	}
 	pumpUntil(t, queue, func() bool { return a.root == second })
@@ -66,10 +132,46 @@ func TestCreateProjectMakesTheFolder(t *testing.T) {
 		t.Fatalf("the folder was not made: %v", err)
 	}
 	// A name with a separator is refused.
-	a.message = ""
-	a.createProject(&projectPrompt{name: "a/b", parent: parent})
-	if a.message == "" {
+	invalid := &projectPrompt{name: "a/b", parent: parent}
+	a.createProject(invalid)
+	if invalid.err == "" {
 		t.Fatal("a name with a separator was accepted")
+	}
+}
+
+func TestProjectFormsKeepInvalidInput(t *testing.T) {
+	a, queue := testDispatchApp(t)
+	parent := t.TempDir()
+	project := &projectPrompt{name: "bad/name", parent: parent}
+	a.projectPrompt = project
+	tt := ui.NewTester(a.view, 460, 380)
+	tt.Frame()
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.projectPrompt != project || project.name != "bad/name" || !tt.HasText("项目名称不能包含路径分隔符。") {
+		t.Fatal("invalid project should stay editable with an inline error")
+	}
+	project.name = "fixed"
+	if err := tt.Click("创建"); err != nil || a.projectPrompt != nil {
+		t.Fatalf("cannot submit corrected name: %v", err)
+	}
+	pumpUntil(t, queue, func() bool { return a.root == filepath.Join(parent, "fixed") })
+
+	clone := &clonePrompt{url: "https://example.invalid/demo.git", name: "..", parent: parent}
+	a.clonePrompt = clone
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("克隆"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.clonePrompt != clone || clone.name != ".." || clone.url != "https://example.invalid/demo.git" || !tt.HasText("目标文件夹名称不能包含路径分隔符。") {
+		t.Fatal("invalid clone should keep the URL and target for correction")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.clonePrompt != nil {
+		t.Fatal("Escape did not close the form")
 	}
 }
 

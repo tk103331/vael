@@ -1,12 +1,6 @@
 package main
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
-	"vael/internal/workspace"
-)
+import "github.com/egoist/mygo/ui"
 
 // Splitting the editor: two panes, each showing a file of its own, as an
 // IDE's editor does.
@@ -243,6 +237,7 @@ func (a *app) focusTab(index int) {
 }
 
 func (a *app) focusPaneTab(pane, index int) {
+	a.openVersion++
 	if pane == 1 {
 		if index >= 0 && index < len(a.rightTabs) {
 			a.rightSelected = index
@@ -331,41 +326,37 @@ func (a *app) closePaneTab(pane, index int) {
 
 // updateFocusPane follows the keyboard: the pane whose editor has it is the
 // pane the app acts on.
-func (a *app) updateFocusPane() {
+func (a *app) updateFocusPane(c *ui.Context) {
 	if !a.split {
 		a.focusPane = 0
 		return
 	}
 	for pane := 0; pane <= 1; pane++ {
-		f := a.paneTab(pane)
-		if f != nil && f.state != nil && f.state.Focused() {
+		if a.sourceViews[pane].Focused(c) {
 			a.focusPane = pane
 			return
 		}
 	}
 }
 
-// takeSymbol puts the caret on a declaration a quick open named, once the
-// file of it is open.
-func (a *app) takeSymbol(path string, tab *fileTab) {
-	if a.pendingSymbol == "" || tab == nil || tab.state == nil {
-		return
-	}
-	at := strings.Index(a.pendingSymbol, "|")
-	if at < 0 {
-		a.pendingSymbol = ""
-		return
-	}
-	if a.pendingSymbol[:at] != path {
-		return
-	}
-	name := a.pendingSymbol[at+1:]
-	a.pendingSymbol = ""
-	for _, symbol := range workspace.SymbolsInFile(tab.path, tab.state.Buffer.String()) {
-		if strings.EqualFold(symbol.Name, name) {
-			tab.state.GoTo(editor.Pos{Line: symbol.Line - 1, Col: symbol.Column - 1})
-			return
+// A delayed read belongs in the pane that requested it. Leave a newer
+// selection alone, even if the original split has since been closed.
+func (a *app) placeBackgroundTab(tab *fileTab, pane int, selectInPane bool) {
+	a.tabs = append(a.tabs, tab)
+	if pane == 1 && a.split {
+		if selectInPane || a.rightSelected < 0 {
+			a.addRightTab(tab)
+		} else {
+			a.rightTabs = append(a.rightTabs, tab)
 		}
+	} else if a.leftTabs != nil {
+		if selectInPane || a.leftSelected < 0 {
+			a.addLeftTab(tab)
+		} else {
+			a.leftTabs = append(a.leftTabs, tab)
+		}
+	} else if a.selected < 0 {
+		a.selected = len(a.tabs) - 1
 	}
 }
 

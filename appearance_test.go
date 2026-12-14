@@ -54,6 +54,14 @@ func TestZoomResizesOpenEditorsAndPersists(t *testing.T) {
 	if a.fontSize != 13 {
 		t.Fatalf("reset: %v", a.fontSize)
 	}
+	a.fontFamily, a.lineHeight = "Test Mono", 180
+	a.zoom(1)
+	a.resetSettingsSection(settingsLook)
+	for _, font := range []ui.Font{tab.state.Font, diff.diff.Font} {
+		if font.Size != DefaultFontSize || font.Family != "monospace" || diff.diff.LineHeight != 1.5 {
+			t.Fatalf("appearance reset left stale font %+v or line height %v", font, diff.diff.LineHeight)
+		}
+	}
 }
 
 func TestTabCyclingAndBulkClosing(t *testing.T) {

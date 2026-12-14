@@ -125,3 +125,16 @@ func TestMatchSymbolsPrefersPrefixes(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestSymbolColumnUsesCapturedName(t *testing.T) {
+	const text = "func f() {}\r\ntype t struct{}\r\nfunc (x *Test) Test() {}"
+	symbols := SymbolsInFile("main.go", text)
+	if len(symbols) != 3 {
+		t.Fatalf("symbols %v", symbols)
+	}
+	for i, col := range []int{6, 6, 16} {
+		if at := symbols[i]; at.Column != col || text[at.Offset+col-1:at.Offset+col-1+len(at.Name)] != at.Name {
+			t.Errorf("%+v, want column %d", at, col)
+		}
+	}
+}

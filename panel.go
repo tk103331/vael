@@ -41,7 +41,7 @@ type panel struct {
 	Header func(a *app, c *ui.Context, p palette)
 	// View draws the panel itself.
 	View func(a *app, c *ui.Context, p palette)
-	// Badge says what the button of the panel shows under its icon, as
+	// Badge says what the button of the panel shows on its icon, as
 	// the count of changes does, or "" for nothing.
 	Badge func(a *app) string
 }
@@ -54,7 +54,7 @@ var panels = []panel{
 		Header: (*app).filesHeader, View: (*app).filesView,
 	},
 	{
-		ID: "commit", Name: "Commit", Tip: "Commit", Icon: commitIcon, Position: panelLeft,
+		ID: "commit", Name: "Commit", Tip: "Commit", Icon: gitIcon, Position: panelLeft,
 		Header: (*app).gitHeader, View: (*app).gitView,
 		Badge: func(a *app) string {
 			if a.repo == nil || len(a.repo.Changes) == 0 {
@@ -89,11 +89,11 @@ var panels = []panel{
 		Header: (*app).terminalHeader, View: (*app).terminalView,
 	},
 	{
-		ID: "git", Name: "Git 日志", Tip: "面板：Git", Title: "Git", Icon: gitIcon, Position: panelBottom,
+		ID: "git", Name: "Git 日志", Tip: "面板：Git", Title: "Git", Icon: logIcon, Position: panelBottom,
 		Header: (*app).gitPanelHeader, View: (*app).logView,
 	},
 	{
-		ID: "ports", Name: "端口", Tip: "面板：端口转发", Title: "端口转发", Icon: globeIcon,
+		ID: "ports", Name: "端口", Tip: "面板：端口转发", Title: "端口转发", Icon: portsIcon,
 		Position: panelBottom, View: (*app).portForwardView,
 		Badge: func(a *app) string {
 			if len(a.forwards) == 0 {
@@ -104,22 +104,22 @@ var panels = []panel{
 	},
 	{
 		ID: "problems", Name: "问题", Tip: "面板：问题", Title: "问题", Icon: alertIcon,
-		Position: panelBottom, View: (*app).problemView,
+		Position: panelBottom, Header: (*app).problemHeader, View: (*app).problemView,
 		Badge: func(a *app) string { return a.problemBadge() },
 	},
 	{
-		ID: "todo", Name: "TODO", Tip: "面板：TODO", Title: "TODO", Icon: searchIcon,
-		Position: panelBottom, View: (*app).todoView,
+		ID: "todo", Name: "TODO", Tip: "面板：TODO", Title: "TODO", Icon: todoIcon,
+		Position: panelBottom, Header: (*app).todoHeader, View: (*app).todoView,
 		Badge: func(a *app) string {
-			if len(a.todoMatches) == 0 {
+			if len(a.todoResults.Matches) == 0 {
 				return ""
 			}
-			return strconv.Itoa(len(a.todoMatches))
+			return strconv.Itoa(len(a.todoResults.Matches))
 		},
 	},
 	{
 		ID: "http-client", Name: "HTTP", Tip: "面板：HTTP Client", Title: "HTTP Client", Icon: globeIcon,
-		Position: panelBottom, View: (*app).httpClientView,
+		Position: panelBottom, Header: (*app).httpHeader, View: (*app).httpClientView,
 	},
 	{
 		ID: "debug", Name: "调试", Tip: "面板：调试", Title: "调试", Icon: debugIcon,
@@ -148,6 +148,58 @@ func panelAt(id string, position panelPosition) *panel {
 		}
 	}
 	return nil
+}
+
+// Explicit navigation reveals tools hidden by focus mode. Session restore
+// and background updates leave focus alone.
+func (a *app) showLeftPanel(id string) {
+	a.zen, a.sidebar, a.section = false, true, id
+	a.panelFocus = id
+}
+
+func (a *app) showRightPanel(id string) {
+	a.zen, a.rightPanel, a.rightSection = false, true, id
+	a.panelFocus = id
+	if id == "agent" {
+		a.agentPanelActive = false
+	}
+}
+
+func (a *app) showBottomPanel(id string) {
+	a.zen, a.showBottom, a.bottomTab = false, true, id
+	a.panelFocus = id
+}
+
+// A command targets the field for one build only. Select an existing query
+// for reuse, but leave drafts and prepared commands intact.
+func (a *app) panelInput(c *ui.Context, id string, input ui.Element) {
+	// A later click or command gives the field priority over a slow file read.
+	if a.panelFocus == id || input.Clicked() || input.Changed() {
+		a.openVersion++
+	}
+	if a.panelFocus == id {
+		input.Bind(&a.panelInputHandle)
+		if id == "commit" || id == "tasks" {
+			a.panelInputHandle.Focus(c)
+		} else {
+			a.panelInputHandle.SelectAll(c)
+		}
+	}
+	if input.Shortcut(0, ui.KeyEscape) {
+		a.panelFocus = "editor"
+	}
+}
+
+func (a *app) togglePanel(visible *bool) {
+	*visible, a.zen = a.zen || !*visible, false
+}
+
+func (a *app) toggleTerminal() {
+	if a.bottomTab == "terminal" {
+		a.togglePanel(&a.showBottom)
+	} else {
+		a.showTerminal()
+	}
 }
 
 // panelsAt are the panels a bar shows, in order.

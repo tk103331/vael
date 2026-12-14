@@ -104,7 +104,7 @@ func (a *app) nextProblem(delta int) {
 	}
 	index = (index%len(found) + len(found)) % len(found)
 	item := found[index]
-	tab.state.Select(item.Start, item.End)
+	a.openFileAt(tab.path, item.Start, item.End)
 }
 
 // problems counts what the files that are open have.
@@ -155,6 +155,13 @@ func (a *app) problemMark(c *ui.Context, p palette, severity editor.Severity) {
 	}
 }
 
+func (a *app) problemHeader(c *ui.Context, p palette) {
+	ui.Text(c, "问题").FontSize(12).FontWeight(700).TextColor(p.text).Padding(0, 6)
+	ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+		a.panelFilter(c, p, "problems", &a.problemQuery, "筛选问题", "消息、文件或来源…")
+	})
+}
+
 // problemView is the tool window of the problems: the files that have
 // them, and what each says, as an IDE lists them.
 func (a *app) problemView(c *ui.Context, p palette) {
@@ -167,37 +174,44 @@ func (a *app) problemView(c *ui.Context, p palette) {
 		})
 		return
 	}
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+	if q := a.problemQuery; q != "" {
+		filtered := found[:0]
+		for _, item := range found {
+			if containsText(item.message, q, false) || containsText(item.path, q, false) || containsText(item.source, q, false) {
+				filtered = append(filtered, item)
+			}
+		}
+		found = filtered
+		if len(found) == 0 {
+			ui.Text(c, "没有匹配的问题").Padding(10).FontSize(11).TextColor(p.muted)
+			return
+		}
+	}
+	ui.Scroll(c).Key(a.problemQuery).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).FillWidth().Padding(0, 4).Children(func() {
-			file := ""
-			for _, item := range found {
-				item := item
-				if item.path != file {
-					file = item.path
-					a.problemFileRow(c, p, file, found)
+			for len(found) > 0 {
+				n := 1
+				for n < len(found) && found[n].path == found[0].path {
+					n++
 				}
-				a.problemRow(c, p, item)
+				a.problemFileRow(c, p, found[0].path, n)
+				for _, item := range found[:n] {
+					a.problemRow(c, p, item)
+				}
+				found = found[n:]
 			}
 		})
 	})
 }
 
-// problemFileRow is the file of a group of problems, with how many it
-// has.
-func (a *app) problemFileRow(c *ui.Context, p palette, path string, found []problem) {
-	count := 0
-	for _, item := range found {
-		if item.path == path {
-			count++
-		}
-	}
+func (a *app) problemFileRow(c *ui.Context, p palette, path string, count int) {
 	name := path
 	if rel, err := a.relativePath(a.root, path); err == nil {
 		name = rel
 	}
 	ui.Row(c).FillWidth().Height(24).Padding(6, 6).Gap(5).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, fileIcon).Size(11, 11).TextColor(p.muted)
-		ui.Text(c, name).FontSize(11).FontWeight(600).TextColor(p.text).Grow(1).
+		ui.Text(c, name).TruncateStart().Tooltip(path).FontSize(11).FontWeight(600).TextColor(p.text).Grow(1).
 			MinWidth(0).SingleLine().Ellipsis("…")
 		ui.Textf(c, "%d", count).FontSize(9.5).TextColor(p.muted).FontFeatures("tnum")
 	})
@@ -205,8 +219,8 @@ func (a *app) problemFileRow(c *ui.Context, p palette, path string, found []prob
 
 // problemRow is one problem: how bad it is, what it says, and where.
 func (a *app) problemRow(c *ui.Context, p palette, item problem) {
-	row := ui.ButtonBase(c).FillWidth().Height(24).Padding(6, 24).Gap(6).
-		Radius(4).AlignItems(ui.Center).Label(item.message)
+	row := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 10).Gap(6).
+		Radius(4).AlignItems(ui.Center).Label(item.message).Tooltip(item.message)
 	if row.Hovered() {
 		row.Background(p.edge)
 	}
@@ -218,7 +232,7 @@ func (a *app) problemRow(c *ui.Context, p palette, item problem) {
 		if item.source != "" {
 			where = item.source + " · " + where
 		}
-		ui.Text(c, where).FontSize(10).TextColor(p.muted).SingleLine()
+		ui.Text(c, where).MaxWidth(80).TruncateStart().Ellipsis("…").Tooltip(where).FontSize(10).TextColor(p.muted).SingleLine()
 	})
 	row.Cursor(ui.CursorPointer)
 	if row.Clicked() {

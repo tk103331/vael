@@ -343,25 +343,28 @@ func (a *app) breadcrumbOfPane(c *ui.Context, p palette, f *fileTab, pane int) {
 	}
 	segments := strings.Split(rel, "/")
 	ui.Row(c).FillWidth().Height(26).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
-		for i, segment := range segments {
-			if i > 0 {
-				ui.Text(c, "›").FontSize(10).TextColor(p.muted).Padding(0, 2)
-			}
-			segment, last := segment, i == len(segments)-1
-			color := p.muted
-			if last {
-				color = p.text
-			}
-			b := ui.ButtonBase(c).Height(20).Padding(0, 5).Radius(4).Label(segment)
-			b.Children(func() { ui.Text(c, segment).FontSize(11).TextColor(color).SingleLine().Ellipsis("…") })
-			b.Tooltip(segment)
-			if b.Clicked() {
-				a.revealInTree(f.path)
-				a.sidebar = true
-				a.section = "files"
-			}
-		}
-		ui.Spacer(c)
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(24).Children(func() {
+			ui.Row(c).Height(24).Gap(2).AlignItems(ui.Center).Children(func() {
+				for i, segment := range segments {
+					if i > 0 {
+						ui.Text(c, "›").FontSize(10).TextColor(p.muted).Padding(0, 2)
+					}
+					segment, last := segment, i == len(segments)-1
+					color := p.muted
+					if last {
+						color = p.text
+					}
+					b := ui.ButtonBase(c).Height(20).Padding(0, 5).Radius(4).Label(segment)
+					b.Children(func() { ui.Text(c, segment).FontSize(11).TextColor(color).SingleLine().Ellipsis("…") })
+					b.Tooltip(segment)
+					if b.Clicked() {
+						a.revealInTree(f.path)
+						a.sidebar = true
+						a.section = "files"
+					}
+				}
+			})
+		})
 		if f.state == nil || f.diff != nil || (!markdownExt(f.path) && !svgExt(f.path) && !htmlExt(f.path)) {
 			return
 		}

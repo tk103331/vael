@@ -63,7 +63,7 @@ func (a *app) openEnvironment(e workspace.Environment) {
 // environmentMenu is the dropdown of the title bar's environment button: the
 // saved environments, and the ways to make a new one.
 func (a *app) environmentMenu(c *ui.Context, p palette) {
-	ui.Column(c).Width(300).Padding(6).Gap(2).Children(func() {
+	titleMenu(c, 300).Children(func() {
 		localCurrent := a.connection == nil
 		local := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).Gap(8).Radius(5).
 			AlignItems(ui.Center).Label("本机环境")
@@ -90,42 +90,44 @@ func (a *app) environmentMenu(c *ui.Context, p palette) {
 		}
 		if len(a.environments.Profiles) > 0 {
 			ui.Divider(c).Margin(4, 0)
-		}
-		currentKey := a.currentEnvironment().Key()
-		for _, profile := range a.environments.Profiles {
-			profile := profile
-			current := profile.Key() == currentKey
-			b := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).Gap(8).Radius(5).AlignItems(ui.Center).Label(profile.Label())
-			if current {
-				b.Background(p.selected)
-			} else if b.Hovered() {
-				b.Background(p.edge)
-			}
-			b.Children(func() {
-				environmentMark(c, profile.Kind, 14, p)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					title := profile.Label()
+			titleMenuList(c).Children(func() {
+				currentKey := a.currentEnvironment().Key()
+				for _, profile := range a.environments.Profiles {
+					current := profile.Key() == currentKey
+					b := ui.ButtonBase(c).FillWidth().Height(38).Padding(0, 8).Gap(8).Radius(5).AlignItems(ui.Center).Label(profile.Label())
 					if current {
-						title += " · 当前"
+						b.Background(p.selected)
+					} else if b.Hovered() {
+						b.Background(p.edge)
 					}
-					ui.Text(c, title).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-					detail := "本地"
-					if profile.Kind != "" {
-						detail = strings.ToUpper(profile.Kind) + " · " + profile.Target
+					b.Children(func() {
+						environmentMark(c, profile.Kind, 14, p)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							title := profile.Label()
+							if current {
+								title += " · 当前"
+							}
+							ui.Text(c, title).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").TruncateMiddle()
+							detail := "本地"
+							if profile.Kind != "" {
+								detail = strings.ToUpper(profile.Kind) + " · " + profile.Target
+							}
+							if profile.Root != "" && profile.Root != "/" {
+								detail += " · " + shortPath(profile.Root)
+							}
+							ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…").TruncateMiddle()
+							b.Tooltip(title + " · " + detail)
+						})
+						if current {
+							ui.Icon(c, checkIcon).Size(12, 12).TextColor(p.accent)
+						}
+					})
+					if b.Clicked() {
+						a.envMenuOpen = false
+						a.openEnvironment(profile)
 					}
-					if profile.Root != "" && profile.Root != "/" {
-						detail += " · " + shortPath(profile.Root)
-					}
-					ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")
-				})
-				if current {
-					ui.Icon(c, checkIcon).Size(12, 12).TextColor(p.accent)
 				}
 			})
-			if b.Clicked() {
-				a.envMenuOpen = false
-				a.openEnvironment(profile)
-			}
 		}
 		ui.Divider(c).Margin(4, 0)
 		a.environmentMenuItem(c, p, plusIcon, "连接新环境…", func() {
@@ -162,9 +164,6 @@ func (a *app) environmentMenuItem(c *ui.Context, p palette, icon *ui.SVG, text s
 // environmentsSettings is the remote environments the editor opens
 // projects in: those it saved, and the projects it opened lately.
 func (a *app) environmentsSettings(c *ui.Context, p palette) {
-	if !a.settingsCustomAllowed(settingsEnv) {
-		return
-	}
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		ui.Text(c, "SSH、WSL 或 Docker：核心在目标环境里运行，文件、命令与终端都在那边。").
 			FontSize(10.5).TextColor(p.muted)
@@ -249,18 +248,15 @@ func (a *app) environmentRow(c *ui.Context, p palette, e workspace.Environment) 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			environmentMark(c, e.Kind, 16, p)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				// A saved environment is known by its name, a project by its
-				// path, which the line under adds what it is opened in.
-				title := e.Name
-				if title == "" {
-					title = e.Root
-				}
-				detail := "本地"
+				title, detail := e.Name, "本地"
 				if e.Kind != "" {
 					detail = strings.ToUpper(e.Kind) + " · " + e.Target
-					if e.Name != "" {
-						detail += " · " + e.Root
-					}
+				}
+				if title == "" {
+					title = a.projectRowName(e, false)
+				}
+				if e.Root != "" {
+					detail += " · " + e.Root
 				}
 				ui.Text(c, title).FontSize(12).FontWeight(550).TextColor(p.text).SingleLine().Ellipsis("…")
 				ui.Text(c, detail).FontSize(10).TextColor(p.muted).SingleLine().Ellipsis("…")

@@ -11,17 +11,18 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"vael/internal/workspace"
 )
 
 // task is a command that was run in the project, and what it left behind.
 type task struct {
+	ctx      context.Context
 	command  string
 	output   string
 	code     int
 	duration int64
 	timedOut bool
+	canceled bool
 	running  bool
 	isTest   bool
 	tests    []taskTestResult
@@ -45,7 +46,7 @@ func (a *app) runNamedTask(command string) {
 		return
 	}
 	a.taskCommand = command
-	a.sidebar, a.section = true, "tasks"
+	a.showLeftPanel("tasks")
 	a.runTask(command)
 }
 
@@ -172,8 +173,8 @@ func (a *app) runTaskKind(command string, isTest bool) {
 	if a.task.running {
 		return
 	}
-	a.task = task{command: command, running: true, isTest: isTest}
 	ctx, cancel := context.WithCancel(a.projectCtx)
+	a.task = task{ctx: ctx, command: command, running: true, isTest: isTest}
 	a.taskCancel = cancel
 	generation, root := a.generation, a.root
 	backend := a.backend
@@ -182,19 +183,20 @@ func (a *app) runTaskKind(command string, isTest bool) {
 			// What the command prints shows as it prints it, where the
 			// project is: on this machine or where the editor is connected.
 			a.update(func() {
-				if generation != a.generation {
+				if generation != a.generation || ctx.Err() != nil || a.task.ctx != ctx {
 					return
 				}
 				a.task.output = tailOf(a.task.output + chunk)
 			})
 		})
 		a.update(func() {
-			if generation != a.generation {
+			defer cancel()
+			if generation != a.generation || a.task.ctx != ctx {
 				return
 			}
-			a.task.running = false
-			a.taskCancel = nil
+			a.task.running, a.task.ctx, a.taskCancel = false, nil, nil
 			if ctx.Err() != nil {
+				a.task.canceled = true
 				return
 			}
 			a.report(err)
@@ -213,6 +215,16 @@ func (a *app) runTaskKind(command string, isTest bool) {
 			a.rememberTask(command)
 		})
 	}()
+}
+
+func (a *app) stopTask() {
+	if a.taskCancel != nil {
+		a.taskCancel()
+	}
+	if a.task.running {
+		a.task.canceled = true
+	}
+	a.task.ctx, a.taskCancel, a.task.running = nil, nil, false
 }
 
 func parseTaskTestResults(output string) []taskTestResult {
@@ -321,23 +333,20 @@ func (a *app) rememberTask(command string) {
 // taskView shows the command that was run, and what it printed.
 func (a *app) taskView(c *ui.Context, p palette) {
 	ui.Text(c, "任务").FontSize(13).FontWeight(650).TextColor(p.text)
-	ui.Text(c, "在项目目录中运行命令").FontSize(11).TextColor(p.muted)
+
 	input := ui.TextInput(c, &a.taskCommand).FillWidth().Placeholder("例如 go build ./...").Label("任务命令")
+	a.panelInput(c, "tasks", input)
 	submitted := input.Submitted()
 	ui.Row(c).FillWidth().Gap(4).Children(func() {
 		label := "运行"
 		if a.task.running {
 			label = "运行中…"
 		}
-		if ui.PrimaryButton(c, label).Disabled(a.task.running).Clicked() || submitted {
+		if ui.PrimaryButton(c, label).Disabled(a.task.running || strings.TrimSpace(a.taskCommand) == "").Clicked() || submitted {
 			a.runTask(a.taskCommand)
 		}
 		if a.task.running && iconButton(c, stopIcon, "停止", false, p) {
-			if a.taskCancel != nil {
-				a.taskCancel()
-			}
-			a.task.running = false
-			a.taskCancel = nil
+			a.stopTask()
 		}
 		if !a.task.running && strings.TrimSpace(a.taskCommand) != "" && iconButton(c, terminalIcon, "发送到终端", false, p) {
 			a.sendToTerminal(a.taskCommand)
@@ -347,64 +356,70 @@ func (a *app) taskView(c *ui.Context, p palette) {
 		}
 	})
 	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c, &a.taskConfigName).FillWidth().Placeholder("配置名称").Label("运行配置名称")
-		if quiet(c, "保存配置", a.task.running, p) {
+		ui.TextInput(c, &a.taskConfigName).Grow(1).MinWidth(0).Placeholder("配置名称").Label("运行配置名称")
+		if quietRow(c, "保存配置", false, p).Disabled(a.task.running).Clicked() {
 			a.saveRunConfiguration()
 		}
 	})
-	if len(a.detectedRunConfigs) > 0 {
-		ui.Text(c, "检测到的运行配置").FontSize(11).FontWeight(650).TextColor(p.muted).Padding(6, 0, 0, 0)
-		ui.Scroll(c).FillWidth().MaxHeight(120).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				for _, config := range a.detectedRunConfigs {
-					config := config
-					if quietRow(c, config.Name, false, p).Tooltip(config.Command).Clicked() {
+	configs := a.runConfigurations[a.root]
+	if len(a.detectedRunConfigs)+len(configs)+len(a.taskHistory)+len(a.task.tests) > 0 {
+		ui.Scroll(c).Key(len(a.task.tests)).FillWidth().MaxHeight(158).Shrink(1).MinHeight(52).Gap(2).Children(func() {
+			if a.task.isTest && len(a.task.tests) > 0 {
+				passed, failed, skipped := 0, 0, 0
+				for _, result := range a.task.tests {
+					switch result.Status {
+					case "通过":
+						passed++
+					case "失败":
+						failed++
+					case "跳过":
+						skipped++
+					}
+				}
+				ui.Textf(c, "%d 通过 · %d 失败 · %d 跳过", passed, failed, skipped).FontSize(10.5).FontWeight(650).TextColor(p.text).Padding(3, 0, 0, 0)
+				for _, result := range a.task.tests {
+					label := result.Status + "  " + result.Name
+					if result.Detail != "" {
+						label += "  ·  " + result.Detail
+					}
+					if quietRow(c, label, false, p).FillWidth().Tooltip(label+"\n"+result.Path).Clicked() && result.Path != "" {
+						a.openTaskLocation(result.Path, result.Line, result.Column)
+					}
+				}
+			}
+
+			group := func(label string, items []workspace.RunConfiguration) {
+				if len(items) == 0 {
+					return
+				}
+				ui.Text(c, label).FontSize(11).FontWeight(650).TextColor(p.muted)
+				for _, config := range items {
+					if quietRow(c, config.Name, false, p).FillWidth().Disabled(a.task.running).Tooltip(config.Command).Clicked() {
 						a.runTaskConfig(config)
 					}
 				}
-			})
-		})
-	}
-	if configs := a.runConfigurations[a.root]; len(configs) > 0 {
-		ui.Text(c, "项目运行配置").FontSize(11).FontWeight(650).TextColor(p.muted).Padding(6, 0, 0, 0)
-		ui.Scroll(c).FillWidth().MaxHeight(100).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				for _, config := range configs {
-					config := config
-					if quietRow(c, config.Name, a.task.running, p).Tooltip(config.Command).Clicked() {
-						a.runTaskConfig(config)
-					}
-				}
-			})
-		})
-	}
-	if len(a.taskHistory) > 0 {
-		ui.Text(c, "最近运行").FontSize(11).FontWeight(650).TextColor(p.muted).Padding(6, 0, 0, 0)
-		ui.Scroll(c).FillWidth().MaxHeight(120).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
+			}
+			group("项目运行配置", configs)
+			group("检测到的运行配置", a.detectedRunConfigs)
+			if len(a.taskHistory) > 0 {
+				ui.Text(c, "最近运行").FontSize(11).FontWeight(650).TextColor(p.muted)
 				for _, command := range a.taskHistory {
-					command := command
-					row := ui.ButtonBase(c).FillWidth().Height(24).Padding(0, 6).Radius(4).Label(command)
-					if row.Hovered() {
-						row.Background(p.edge)
-					}
-					row.Children(func() {
-						ui.Text(c, command).Font("monospace").FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…")
-					})
-					if row.Clicked() {
+					if quietRow(c, command, false, p).FillWidth().Disabled(a.task.running).Tooltip(command).Clicked() {
 						a.taskCommand = command
 						a.runTask(command)
 					}
 				}
-			})
+			}
 		})
 	}
 	if a.task.command != "" {
-		ui.Text(c, "$ "+a.task.command).Font("monospace").FontSize(11.5).TextColor(p.text).Padding(8, 0, 0, 0)
+		ui.Text(c, "$ "+a.task.command).Font("monospace").FontSize(11.5).TextColor(p.text).FillWidth().SingleLine().Ellipsis("…").Tooltip(a.task.command)
 	}
 	status := ""
 	if a.task.running {
 		status = "运行中…"
+	} else if a.task.canceled {
+		status = "已停止"
 	} else if a.task.command != "" {
 		status = fmt.Sprintf("退出码 %d · %d ms", a.task.code, a.task.duration)
 		if a.task.timedOut {
@@ -418,37 +433,9 @@ func (a *app) taskView(c *ui.Context, p palette) {
 		}
 		ui.Text(c, status).FontSize(11).TextColor(color)
 	}
-	if a.task.isTest && len(a.task.tests) > 0 {
-		passed, failed, skipped := 0, 0, 0
-		for _, result := range a.task.tests {
-			switch result.Status {
-			case "通过":
-				passed++
-			case "失败":
-				failed++
-			case "跳过":
-				skipped++
-			}
-		}
-		ui.Text(c, fmt.Sprintf("测试 · %d 通过 · %d 失败 · %d 跳过", passed, failed, skipped)).FontSize(11).FontWeight(650).TextColor(p.text).Padding(5, 0, 0, 0)
-		ui.Scroll(c).FillWidth().MaxHeight(110).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				for _, result := range a.task.tests {
-					result := result
-					label := result.Status + "  " + result.Name
-					if result.Detail != "" {
-						label += "  ·  " + result.Detail
-					}
-					if quietRow(c, label, false, p).Tooltip(result.Path).Clicked() && result.Path != "" {
-						a.openTaskLocation(result.Path, result.Line, result.Column)
-					}
-				}
-			})
-		})
-	}
 	if a.task.output != "" {
 		lines, truncated := taskOutputLines(a.task.output)
-		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+		ui.Scroll(c).Key(a.task.command).FillWidth().Grow(1).MinHeight(48).Children(func() {
 			ui.Column(c).FillWidth().Children(func() {
 				for _, line := range lines {
 					line := line
@@ -477,7 +464,7 @@ func (a *app) taskView(c *ui.Context, p palette) {
 				}
 			})
 		})
-	} else if !a.task.running {
+	} else if a.task.command == "" {
 		ui.Text(c, "还没有运行过任务。").FontSize(12).TextColor(p.muted)
 	}
 }
@@ -545,6 +532,5 @@ func (a *app) openTaskLocation(path string, number, column int) {
 	if !filepath.IsAbs(full) && !(a.connection != nil && strings.HasPrefix(full, "/")) {
 		full = a.joinPath(a.root, strings.TrimPrefix(strings.TrimPrefix(full, ".\\"), "./"))
 	}
-	a.pendingCaret[full] = editor.Pos{Line: number - 1, Col: max(0, column-1)}
-	a.openFile(full)
+	a.openFileLine(full, number, column)
 }

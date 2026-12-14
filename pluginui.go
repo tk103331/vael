@@ -158,13 +158,12 @@ func pluginIcon(name string) *ui.SVG {
 // parts: the same type scale, the same spacing, the same radii, and the
 // same colours of the theme that is showing.
 func (a *app) pluginView(c *ui.Context, p palette, nodes []pluginNode) {
-	for _, node := range nodes {
-		node := node
-		a.pluginNode(c, p, node)
+	for i := range nodes {
+		a.pluginNode(c, p, &nodes[i])
 	}
 }
 
-func (a *app) pluginNode(c *ui.Context, p palette, node pluginNode) {
+func (a *app) pluginNode(c *ui.Context, p palette, node *pluginNode) {
 	switch node.Type {
 	case "column":
 		ui.Column(c).FillWidth().Gap(pluginGap(node.Gap)).Children(func() {
@@ -184,7 +183,7 @@ func (a *app) pluginNode(c *ui.Context, p palette, node pluginNode) {
 	case "divider":
 		ui.Divider(c).FillWidth()
 	case "text":
-		a.pluginText(c, p, node)
+		a.pluginText(c, p, *node)
 	case "code":
 		ui.Box(c).FillWidth().Padding(6, 8).Radius(4).Background(p.wash).Children(func() {
 			ui.Text(c, node.Text).Font("monospace").FontSize(10.5).TextColor(p.text)
@@ -287,7 +286,7 @@ func (a *app) pluginListItem(c *ui.Context, p palette, item pluginItem) {
 			ui.Text(c, item.Code).Font("monospace").FontSize(9.5).TextColor(p.accent)
 		}
 		if item.Detail != "" {
-			ui.Text(c, item.Detail).FontSize(10).TextColor(p.muted).SingleLine()
+			ui.Text(c, item.Detail).MaxWidth(74).Ellipsis("…").Tooltip(item.Detail).FontSize(10).TextColor(p.muted).SingleLine()
 		}
 	})
 }
@@ -340,7 +339,9 @@ func (a *app) pluginDemoPanel(c *ui.Context, p palette) {
 	// The buttons of the example ask the example, not a real plugin.
 	a.pluginPanelDemo = true
 	defer func() { a.pluginPanelDemo = false }()
-	ui.Column(c).FillWidth().Padding(10).Children(func() {
-		a.pluginView(c, p, nodes)
-	})
+	a.pluginBody(c, p, "demo", nodes)
+}
+
+func (a *app) pluginBody(c *ui.Context, p palette, key string, nodes []pluginNode) {
+	ui.Scroll(c).Key(key).FillWidth().Grow(1).MinHeight(0).Padding(8, 10).Children(func() { a.pluginView(c, p, nodes) })
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"vael/internal/core"
 	"vael/internal/workspace"
 )
 
@@ -48,31 +49,36 @@ func (a *app) addPortForward(localPort int, host string, remotePort int) error {
 		RemoteHost: host, RemotePort: remotePort, listener: listener, cancel: cancel,
 	}
 	a.forwards = append(a.forwards, forward)
-	go a.servePortForward(ctx, forward)
+	go a.servePortForward(ctx, a.backend, forward)
 	return nil
 }
 
-func (a *app) servePortForward(ctx context.Context, forward *portForward) {
+func (a *app) servePortForward(ctx context.Context, backend *core.Client, forward *portForward) {
 	for {
 		client, err := forward.listener.Accept()
 		if err != nil {
 			return
 		}
-		go a.pipePortForward(ctx, forward, client)
+		go a.pipePortForward(ctx, backend, forward, client)
 	}
 }
 
-func (a *app) pipePortForward(ctx context.Context, forward *portForward, client net.Conn) {
-	remote, err := a.backend.Forward(ctx, forward.RemoteHost, forward.RemotePort)
+func (a *app) pipePortForward(ctx context.Context, backend *core.Client, forward *portForward, client net.Conn) {
+	remote, err := backend.Forward(ctx, forward.RemoteHost, forward.RemotePort)
 	if err != nil {
 		_ = client.Close()
 		a.update(func() {
-			if forward.Err != err.Error() {
+			if ctx.Err() == nil && forward.Err != err.Error() {
 				forward.Err = err.Error()
 			}
 		})
 		return
 	}
+	a.update(func() {
+		if ctx.Err() == nil {
+			forward.Err = ""
+		}
+	})
 	defer client.Close()
 	defer remote.Close()
 	done := make(chan struct{}, 2)
@@ -87,18 +93,19 @@ func (a *app) pipePortForward(ctx context.Context, forward *portForward, client 
 	<-done
 }
 
-func (a *app) stopPortForward(forward *portForward) {
-	if forward == nil {
-		return
-	}
+func (forward *portForward) close() {
 	if forward.cancel != nil {
 		forward.cancel()
 	}
 	if forward.listener != nil {
 		_ = forward.listener.Close()
 	}
+}
+
+func (a *app) stopPortForward(forward *portForward) {
 	for i, item := range a.forwards {
 		if item == forward {
+			forward.close()
 			a.forwards = append(a.forwards[:i], a.forwards[i+1:]...)
 			break
 		}
@@ -107,12 +114,7 @@ func (a *app) stopPortForward(forward *portForward) {
 
 func (a *app) closeAllForwards() {
 	for _, forward := range a.forwards {
-		if forward.cancel != nil {
-			forward.cancel()
-		}
-		if forward.listener != nil {
-			_ = forward.listener.Close()
-		}
+		forward.close()
 	}
 	a.forwards = nil
 }
@@ -167,24 +169,26 @@ func sameRoot(a, b string) bool {
 }
 
 func (a *app) portForwardView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().MinHeight(0).Gap(6).Padding(8).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "端口转发").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
-			ui.Text(c, "本地 → 环境").FontSize(10).TextColor(p.muted)
-		})
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(6).Padding(8).Children(func() {
 		if a.connection == nil {
 			ui.Text(c, "连接 Docker 容器或远程主机后，可以在这里转发它的端口。").FontSize(11).TextColor(p.muted)
 			return
 		}
-		ui.Text(c, "服务在容器里监听 127.0.0.1 时，“远程主机”也填 127.0.0.1；转发通过目标环境中的核心完成。").
-			FontSize(10.5).TextColor(p.muted)
-		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c, &a.forwardLocal).Width(80).Height(28).Placeholder("本地").Label("本地端口")
-			ui.TextInput(c, &a.forwardRemote).Width(80).Height(28).Placeholder("远程").Label("远程端口")
-			ui.TextInput(c, &a.forwardHost).Width(120).Height(28).Placeholder("127.0.0.1").Label("远程主机")
-			if quiet(c, "添加", strings.TrimSpace(a.forwardRemote) == "", p) {
-				a.addForwardFromInputs()
-			}
+		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+			var local, remote ui.Element
+			ui.Row(c).Grow(1).MinWidth(120).MaxWidth(218).Gap(4).AlignItems(ui.Center).Children(func() {
+				local = ui.TextInput(c, &a.forwardLocal).Grow(1).MinWidth(0).Height(28).Padding(2, 5).Placeholder("本地").Label("本地端口").Tooltip("本地端口留空时自动分配")
+				ui.Text(c, "→").FontSize(11).TextColor(p.muted)
+				remote = ui.TextInput(c, &a.forwardRemote).Grow(1).MinWidth(0).Height(28).Padding(2, 5).Placeholder("远程").Label("远程端口")
+				a.panelInput(c, "ports", remote)
+			})
+			ui.Row(c).Grow(1).MinWidth(120).MaxWidth(304).Gap(4).Children(func() {
+				host := ui.TextInput(c, &a.forwardHost).Grow(1).MinWidth(0).Height(28).Padding(2, 5).Placeholder("127.0.0.1").Label("远程主机").Tooltip("目标环境中的主机，默认为 127.0.0.1")
+				add := ui.PrimaryButton(c, "添加").Height(28).Padding(0, 7).Label("添加").Disabled(a.disconnected || strings.TrimSpace(a.forwardRemote) == "")
+				if !a.disconnected && (add.Clicked() || local.Submitted() || remote.Submitted() || host.Submitted()) {
+					a.addForwardFromInputs()
+				}
+			})
 		})
 		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
@@ -193,18 +197,18 @@ func (a *app) portForwardView(c *ui.Context, p palette) {
 					ui.Row(c).FillWidth().Gap(6).Padding(7).Background(p.card).Radius(6).AlignItems(ui.Center).Children(func() {
 						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 							title := fmt.Sprintf("127.0.0.1:%d  →  %s:%d", forward.LocalPort, forward.RemoteHost, forward.RemotePort)
-							ui.Text(c, title).Font("monospace").FontSize(11).TextColor(p.text).SingleLine().Ellipsis("…")
+							ui.Text(c, title).Tooltip(title).TruncateMiddle().Font("monospace").FontSize(11).TextColor(p.text).SingleLine().Ellipsis("…")
 							if forward.Err != "" {
-								ui.Text(c, forward.Err).FontSize(10).TextColor(p.warn).SingleLine().Ellipsis("…")
+								ui.Text(c, forward.Err).Tooltip(forward.Err).FontSize(10).TextColor(p.warn).SingleLine().Ellipsis("…")
 							}
 						})
-						if quiet(c, "停止", false, p) {
+						if quietRow(c, "停止", false, p).Label("停止转发 " + itoa(forward.LocalPort)).Clicked() {
 							a.stopPortForward(forward)
 						}
 					})
 				}
 				if len(a.forwards) == 0 {
-					ui.Text(c, "还没有转发端口。").FontSize(11).TextColor(p.muted)
+					ui.Text(c, "本地端口留空时自动分配。").FontSize(11).TextColor(p.muted)
 				}
 			})
 		})

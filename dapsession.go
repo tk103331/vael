@@ -139,8 +139,7 @@ func (a *app) dapStart(config dapConfig) {
 	for _, arg := range adapter.Args {
 		args = append(args, strings.ReplaceAll(arg, "%d", strconv.Itoa(port)))
 	}
-	a.showBottom = true
-	a.bottomTab = "debug"
+	a.showBottomPanel("debug")
 	session := &dapSession{app: a, backend: backend, config: config, name: config.Name, waiting: map[int]func(dapIncoming, error){}, watchValues: map[string]string{}, exceptionEnabled: map[string]bool{}, started: time.Now()}
 	command := a.dapAdapterCommand(adapter)
 	a.debug = session
@@ -387,7 +386,9 @@ func (s *dapSession) event(message dapIncoming) {
 		}
 		s.loadThreads(func() {
 			s.loadFrames(func() {
-				s.app.debugOpenFrame()
+				if s.app.debug == s {
+					s.app.debugStopHere(0)
+				}
 			})
 		})
 	case "continued":

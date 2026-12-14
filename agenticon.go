@@ -51,7 +51,9 @@ func (a *app) drawAgentIcon(c *ui.Context, entry workspace.Agent, size float32, 
 		return
 	}
 	if svg := a.agentSVG(entry); svg != nil {
-		ui.Icon(c, svg).Size(size, size).TextColor(color)
+		// Registry SVGs may contain text. MyGo 0.11.1 holds the font lock
+		// while drawing an Icon mask, so shaping that text would deadlock.
+		ui.Image(c, svg).Size(size, size).TextColor(color)
 	}
 }
 
@@ -174,17 +176,8 @@ func (a *app) currentAgentSVG() *ui.SVG {
 	return a.agentSVG(*chosen)
 }
 
-// agentLogo is the icon of the current agent, or the built-in mark while
-// its registry icon is missing or still being fetched.
-func (a *app) agentLogo() *ui.SVG {
-	if svg := a.currentAgentSVG(); svg != nil {
-		return svg
-	}
-	return agentIcon
-}
-
 // agentTabLogo is the icon of the agent that owns a conversation tab.
-func (a *app) agentTabLogo(tab *chatTab) *ui.SVG {
+func (a *app) agentTabLogo(tab *chatTab) ui.ImageSource {
 	if tab != nil && tab.agent != "" {
 		if agent := a.agents.Chosen(tab.agent); agent != nil {
 			if svg := a.agentSVG(*agent); svg != nil {

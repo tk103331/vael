@@ -26,7 +26,7 @@ func (a *app) branchMenu(c *ui.Context, p palette) {
 	if len(a.worktrees) == 0 && !a.worktreesLoading && a.worktreesError == "" {
 		a.loadWorktrees()
 	}
-	ui.Column(c).Width(420).Padding(4).Gap(1).Children(func() {
+	titleMenu(c, 420).Children(func() {
 		input := ui.TextInput(c, &a.branchQuery).FillWidth().Height(26).Padding(2, 6).Placeholder("搜索分支与操作…").Label("搜索分支").AutoFocus()
 		query := strings.ToLower(strings.TrimSpace(a.branchQuery))
 		matches := func(name string) bool {
@@ -57,45 +57,43 @@ func (a *app) branchMenu(c *ui.Context, p palette) {
 			})
 			ui.Divider(c)
 		}
-		ui.Scroll(c).FillWidth().MaxHeight(380).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 14, 0, 0).Children(func() {
-				if query == "" {
-					menuHeader(c, p, "最近")
-					a.branchRow(c, p, a.repo.Branch, true, "recent/current")
-					for _, name := range a.recentBranches {
-						if name == a.repo.Branch || !matches(name) {
-							continue
-						}
-						a.branchRow(c, p, name, false, "recent/"+name)
+		titleMenuList(c).Key(query).MaxHeight(380).Children(func() {
+			if query == "" {
+				menuHeader(c, p, "最近")
+				a.branchRow(c, p, a.repo.Branch, true, "recent/current")
+				for _, name := range a.recentBranches {
+					if name == a.repo.Branch || !matches(name) {
+						continue
 					}
+					a.branchRow(c, p, name, false, "recent/"+name)
 				}
-				if a.branchSection(c, p, "本地", &a.branchLocalOpen, len(a.branches), query) {
-					found := 0
-					for _, name := range a.branches {
-						if !matches(name) {
-							continue
-						}
-						found++
-						a.branchRow(c, p, name, name == a.repo.Branch, "local/"+name)
+			}
+			if a.branchSection(c, p, "本地", &a.branchLocalOpen, len(a.branches), query) {
+				found := 0
+				for _, name := range a.branches {
+					if !matches(name) {
+						continue
 					}
-					if found == 0 {
-						ui.Text(c, "没有匹配的本地分支").FontSize(10.5).TextColor(p.muted).Padding(6, 6, 3, 6)
-					}
+					found++
+					a.branchRow(c, p, name, name == a.repo.Branch, "local/"+name)
 				}
-				if a.branchSection(c, p, "远程", &a.branchRemoteOpen, len(a.remoteBranches), query) {
-					found := 0
-					for _, name := range a.remoteBranches {
-						if !matches(name) {
-							continue
-						}
-						found++
-						a.remoteBranchRow(c, p, name)
-					}
-					if found == 0 {
-						ui.Text(c, "没有匹配的远程分支").FontSize(10.5).TextColor(p.muted).Padding(6, 6, 3, 6)
-					}
+				if found == 0 {
+					ui.Text(c, "没有匹配的本地分支").FontSize(10.5).TextColor(p.muted).Padding(6, 6, 3, 6)
 				}
-			})
+			}
+			if a.branchSection(c, p, "远程", &a.branchRemoteOpen, len(a.remoteBranches), query) {
+				found := 0
+				for _, name := range a.remoteBranches {
+					if !matches(name) {
+						continue
+					}
+					found++
+					a.remoteBranchRow(c, p, name)
+				}
+				if found == 0 {
+					ui.Text(c, "没有匹配的远程分支").FontSize(10.5).TextColor(p.muted).Padding(6, 6, 3, 6)
+				}
+			}
 		})
 		if input.Submitted() {
 			for _, name := range a.branches {
@@ -140,7 +138,7 @@ func (a *app) branchSection(c *ui.Context, p palette, label string, open *bool, 
 func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, rowKey string) {
 	worktree, inWorktree := a.worktreeOfBranch(name)
 	ui.Row(c).FillWidth().Height(26).Gap(2).Children(func() {
-		b := ui.ButtonBase(c).Grow(1).FillHeight().Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(name)
+		b := ui.ButtonBase(c).Grow(1).MinWidth(0).FillHeight().Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(name)
 		if current {
 			b.Background(p.selected)
 		} else if b.Hovered() {
@@ -152,13 +150,13 @@ func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, row
 			} else {
 				ui.Box(c).Width(12)
 			}
-			ui.Text(c, name).FontSize(11.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
+			ui.Text(c, name).FontSize(11.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…").TruncateMiddle()
 			if inWorktree {
 				ui.Icon(c, branchIcon).Size(10, 10).Shrink(0).TextColor(p.muted)
 			}
 			if current {
 				if a.upstream != "" {
-					ui.Text(c, a.upstream).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…")
+					ui.Text(c, a.upstream).FontSize(9.5).TextColor(p.muted).SingleLine().Ellipsis("…").TruncateMiddle()
 				}
 				if a.branchAhead > 0 {
 					ui.Textf(c, "↑%d", a.branchAhead).FontSize(9.5).TextColor(p.success).FontFeatures("tnum")
@@ -169,7 +167,9 @@ func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, row
 			}
 		})
 		if inWorktree {
-			b.Tooltip("已在 Worktree 中检出：点击打开 " + worktree.Path)
+			b.Tooltip(name + " · 已在 Worktree 中检出：点击打开 " + worktree.Path)
+		} else {
+			b.Tooltip(name)
 		}
 		if b.Clicked() {
 			a.branchMenuOpen = false
@@ -185,14 +185,15 @@ func (a *app) branchRow(c *ui.Context, p palette, name string, current bool, row
 // branch that tracks it.
 func (a *app) remoteBranchRow(c *ui.Context, p palette, name string) {
 	ui.Row(c).FillWidth().Height(26).Gap(2).Children(func() {
-		b := ui.ButtonBase(c).Grow(1).FillHeight().Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(name)
+		b := ui.ButtonBase(c).Grow(1).MinWidth(0).FillHeight().Padding(0, 6).Radius(5).Gap(5).AlignItems(ui.Center).Label(name)
 		if b.Hovered() {
 			b.Background(p.edge)
 		}
 		b.Children(func() {
 			ui.Box(c).Width(12)
-			ui.Text(c, name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
+			ui.Text(c, name).FontSize(12).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…").TruncateMiddle()
 		})
+		b.Tooltip(name)
 		if b.Clicked() {
 			a.branchMenuOpen = false
 			a.checkoutRemote(name)

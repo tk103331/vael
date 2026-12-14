@@ -97,20 +97,19 @@ func SymbolsInFile(path, text string) []Symbol {
 	for number, line := range strings.SplitAfter(text, "\n") {
 		trimmed := strings.TrimRight(line, "\r\n")
 		for _, p := range patterns {
-			match := p.pattern.FindStringSubmatch(trimmed)
+			match := p.pattern.FindStringSubmatchIndex(trimmed)
 			if match == nil {
 				continue
 			}
-			name := match[1]
-			if name == "" {
+			if match[2] < 0 || match[2] == match[3] {
 				continue
 			}
 			symbols = append(symbols, Symbol{
 				Path:   path,
-				Name:   name,
+				Name:   trimmed[match[2]:match[3]],
 				Kind:   p.kind,
 				Line:   number + 1,
-				Column: indexOf(trimmed, name) + 1,
+				Column: match[2] + 1,
 				Offset: offset,
 			})
 			break
@@ -118,13 +117,6 @@ func SymbolsInFile(path, text string) []Symbol {
 		offset += len(line)
 	}
 	return symbols
-}
-
-func indexOf(text, name string) int {
-	if i := strings.Index(text, name); i >= 0 {
-		return i
-	}
-	return 0
 }
 
 // ProjectSymbols are the declarations of the files of a project. It reads

@@ -11,13 +11,19 @@ import (
 //go:embed resources/wsl-logo.png
 var wslLogoData []byte
 
-var wslLogoSource = func() ui.ImageSource {
-	source, err := ui.DecodeImage(wslLogoData)
+//go:embed resources/icon.png
+var vaelLogoData []byte
+
+var vaelLogo = decodeLogo(vaelLogoData)
+var wslLogoSource = decodeLogo(wslLogoData)
+
+func decodeLogo(data []byte) ui.ImageSource {
+	source, err := ui.DecodeImage(data)
 	if err != nil {
 		panic(err)
 	}
 	return source
-}()
+}
 
 var computerIcon = lineIcon(`<rect x="2" y="3" width="15" height="13" rx="1.5"/><path d="M6 21h7m-3.5-5v5M19 7h3v14h-5V7z"/><circle cx="19.5" cy="18" r=".5"/>`)
 var hostIcon = lineIcon(`<rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>`)

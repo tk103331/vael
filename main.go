@@ -248,27 +248,21 @@ func (a *app) menus() {
 			item("单步跳出", "Shift+F11", func() { a.debugStep("stepOut") }),
 			item("切换断点", "F9", a.debugToggleHere),
 			mygo.Separator(),
-			item("调试面板", "", func() { a.showBottom = true; a.bottomTab = "debug" }),
+			item("调试面板", "", func() { a.showBottomPanel("debug") }),
 			{Label: "调试配置", Submenu: []*mygo.MenuItem{
-				item("安装调试工具…", "", func() { a.showBottom = true; a.bottomTab = "debug"; a.debugInstallOpen = true }),
+				item("安装调试工具…", "", func() { a.showBottomPanel("debug"); a.debugInstallOpen = true }),
 				item("生成 launch.json…", "", a.dapWriteLaunchJSON),
 			}},
 		}},
 		{Label: "视图", Submenu: []*mygo.MenuItem{
 			{Label: "面板", Submenu: []*mygo.MenuItem{
-				item("显示/隐藏侧栏", "CmdOrCtrl+B", func() { a.sidebar = !a.sidebar }),
-				item("项目全文搜索", "CmdOrCtrl+Shift+F", func() { a.sidebar = true; a.section = "search" }),
-				item("显示/隐藏终端", "Ctrl+`", func() {
-					if a.showBottom && a.bottomTab == "terminal" {
-						a.showBottom = false
-					} else {
-						a.showTerminal()
-					}
-				}),
+				item("显示/隐藏侧栏", "CmdOrCtrl+B", func() { a.togglePanel(&a.sidebar) }),
+				item("项目全文搜索", "CmdOrCtrl+Shift+F", func() { a.showLeftPanel("search") }),
+				item("显示/隐藏终端", "Ctrl+`", a.toggleTerminal),
 				item("新建终端", "Ctrl+Shift+`", a.newTerminal),
-				item("显示/隐藏右侧面板", "", func() { a.rightPanel = !a.rightPanel }),
-				item("Agent 面板", "", func() { a.rightSection = "agent"; a.rightPanel = true }),
-				item("大纲面板", "", func() { a.rightSection = "outline"; a.rightPanel = true }),
+				item("显示/隐藏右侧面板", "", func() { a.togglePanel(&a.rightPanel) }),
+				item("Agent 面板", "", func() { a.showRightPanel("agent") }),
+				item("大纲面板", "", func() { a.showRightPanel("outline") }),
 			}},
 			{Label: "导航", Submenu: []*mygo.MenuItem{
 				item("转到文件中的符号…", "CmdOrCtrl+R", func() { a.quickQuery = "@"; a.quickOpen = true }),
@@ -350,7 +344,7 @@ func (a *app) menus() {
 			}},
 		}},
 		{Label: "任务", Submenu: []*mygo.MenuItem{
-			item("运行命令…", "", func() { a.sidebar = true; a.section = "tasks" }),
+			item("运行命令…", "", func() { a.showLeftPanel("tasks") }),
 			item("Go：构建项目", "", func() { a.runNamedTask("go build ./...") }),
 			item("Go：测试项目", "", func() { a.runNamedTask("go test ./...") }),
 			mygo.Separator(),

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -171,11 +172,9 @@ type app struct {
 	recentOpen                       bool
 	recentQuery                      string
 	recentSelected                   int
-	recentShown                      string
 	zen                              bool
 	paletteOpen                      bool
 	paletteQuery                     string
-	paletteList                      ui.ListState
 	renameTarget                     string
 	renameValue                      string
 	deleteTarget                     string
@@ -191,7 +190,7 @@ type app struct {
 	taskDetectCancel                 context.CancelFunc
 	symbols                          []workspace.Symbol
 	symbolsLoading                   bool
-	symbolCancel                     context.CancelFunc
+	onSymbols                        func()
 	symbolQuery                      string
 	index                            workspace.FileIndex
 	indexing                         bool
@@ -199,18 +198,15 @@ type app struct {
 	indexVersion                     int
 	quickOpen                        bool
 	quickQuery                       string
-	quickShown                       string
 	quickSelected                    int
-	quickFileList                    ui.ListState
-	quickSymbolList                  ui.ListState
 	paletteSelected                  int
-	paletteShown                     string
 	commandUses                      map[string]int
 	searchQuery                      string
 	searchPath                       string
 	savedSearches                    []workspace.SavedSearch
 	searchCase, searchWholeWord      bool
 	searchRegex, searching           bool
+	replacing                        bool
 	replaceWith                      string
 	searchResults                    workspace.SearchResults
 	searchCancel                     context.CancelFunc
@@ -231,6 +227,9 @@ type app struct {
 	terms                            []*shellTab
 	termSelected                     int
 	sidebar, showBottom, dark, wrap  bool
+	panelFocus                       string
+	panelInputHandle                 ui.Handle
+	sourceViews                      [2]ui.Handle
 	tabSize                          int
 	indent, whitespace               int
 	lineHeight                       float32
@@ -350,8 +349,8 @@ type app struct {
 	lspSet                           lspSettings
 	lspPath                          string
 	lsps                             map[string]*lspSession
-	pendingCaret                     map[string]editor.Pos
-	pendingSymbol                    string
+	openVersion                      uint64
+	reading                          map[string]uint64
 	split                            bool
 	splitPath                        string
 	splitPreviewPath                 string
@@ -362,13 +361,13 @@ type app struct {
 	workspaceSymbolsOpen             bool
 	workspaceSymbolQuery             string
 	workspaceSymbolSelected          int
-	workspaceSymbolShown             string
 	lspOn                            map[string]bool
 	lspMenuOpen                      bool
 	lspCmd                           map[string]*string
 	debug                            *dapSession
 	debugLog                         []string
-	todoMatches                      []workspace.SearchMatch
+	problemQuery, todoQuery          string
+	todoResults                      workspace.SearchResults
 	todoLoading                      bool
 	todoError                        string
 	todoCancel                       context.CancelFunc
@@ -470,7 +469,7 @@ type app struct {
 
 func newApp() *app {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, pendingCaret: map[string]editor.Pos{}, sideWidth: 248, rightShare: 72, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: 62, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, chat: &chatTab{state: chatState{caretPending: -1}}, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
+	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, reading: map[string]uint64{}, sideWidth: defaultSideWidth, rightShare: defaultRightShare, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: defaultEditorShare, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, chat: &chatTab{state: chatState{caretPending: -1}}, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
 }
 func (a *app) active() *fileTab {
 	if a.split && a.focusPane == 1 {
@@ -618,15 +617,19 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.registryHas = map[string]bool{}
 	a.registryChecking = true
 	a.disconnected, a.connectionError = false, ""
-	if a.indexCancel != nil {
-		a.indexCancel()
-	}
-	if a.searchCancel != nil {
-		a.searchCancel()
-	}
+	a.task, a.taskHistory, a.taskCommand, a.taskConfigName = task{}, nil, "", ""
+	a.symbols, a.symbolQuery, a.workspaceSymbolQuery = nil, "", ""
+	a.panelFocus = ""
+	a.problemQuery, a.todoQuery, a.chatListQuery = "", "", ""
+	a.httpResponse, a.httpStatus, a.httpError, a.httpRequestURL, a.httpDuration = "", "", "", "", 0
+	a.forwardLocal, a.forwardRemote, a.forwardHost = "", "", ""
+	a.debugLog, a.debugWatchInput, a.debugEvalInput = nil, "", ""
+	a.debugConfigIndex, a.debugMenuOpen, a.debugBreakpointEditorOpen = 0, false, false
+	a.termMenuOpen, a.branchMenuOpen = false, false
+	a.gitError = ""
 	a.index = workspace.FileIndex{}
 	a.quickOpen, a.indexing, a.searching = false, false, false
-	a.quickQuery, a.searchQuery = "", ""
+	a.quickQuery, a.searchQuery, a.replaceWith = "", "", ""
 	a.searchResults = workspace.SearchResults{}
 	for _, t := range a.terms {
 		t.term.Close()
@@ -652,17 +655,12 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.worktreeMenuOpen = false
 	a.worktreePrompt = nil
 	a.cancelReconnectTimer()
-	a.branches, a.commits, a.branchOpen = nil, nil, false
+	a.branches, a.remoteBranches, a.commits, a.branchOpen = nil, nil, nil, false
+	a.upstream, a.branchAhead, a.branchBehind, a.branchQuery = "", 0, 0, ""
+	a.logShown, a.logShownKey, a.logDetailHash = nil, "", ""
 	a.commitMore, a.commitQuery = false, ""
-	a.branchesLoading, a.commitsLoading = false, false
-	if a.logCancel != nil {
-		a.logCancel()
-	}
-	if a.logDetailCancel != nil {
-		a.logDetailCancel()
-	}
 	a.logCommits, a.logSelected, a.logDetail = nil, -1, nil
-	a.logLoading, a.logLoaded, a.logDetailLoading = false, false, false
+	a.logLoaded = false
 	a.logQuery, a.logAuthor, a.logBranch = "", "", ""
 	a.logSince, a.logPath, a.logPathInput = "", "", ""
 	a.logBranchOpen, a.logAuthorOpen, a.logSinceOpen, a.logPathOpen = false, false, false, false
@@ -692,10 +690,7 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	files := a.pendingLaunchFiles
 	a.pendingLaunchFiles = nil
 	for _, file := range files {
-		if file.line > 0 {
-			a.pendingCaret[file.path] = editor.Pos{Line: file.line - 1, Col: max(0, file.col-1)}
-		}
-		a.openFile(file.path)
+		a.openFileLine(file.path, file.line, file.col)
 	}
 	newFiles := a.pendingNewFiles
 	a.pendingNewFiles = nil
@@ -732,56 +727,66 @@ func (a *app) loadDir(path string) {
 // noteRecent puts path first in the files opened lately, keeping the list
 // short, as an IDE's recent files.
 func (a *app) noteRecent(path string) {
-	kept := make([]string, 0, len(a.recentFiles)+1)
-	for _, p := range a.recentFiles {
-		if p != path {
-			kept = append(kept, p)
-		}
+	i := slices.Index(a.recentFiles, path)
+	if i < 0 {
+		i = len(a.recentFiles)
+		a.recentFiles = append(a.recentFiles, "")
 	}
-	a.recentFiles = append([]string{path}, kept...)
-	if len(a.recentFiles) > 20 {
-		a.recentFiles = a.recentFiles[:20]
-	}
+	copy(a.recentFiles[1:], a.recentFiles[:i])
+	a.recentFiles[0] = path
+	a.recentFiles = a.recentFiles[:min(20, len(a.recentFiles))]
 }
 
 func (a *app) openFile(path string) {
-	a.openFileAt(path, -1, -1)
+	a.openFileMode(path, false, nil)
 }
 
-// openPreview opens a file as a preview, the way a single click in the
-// tree does: the next preview takes its place, until the file is changed
-// or opened for good.
+// A single click in the tree opens a replaceable preview.
 func (a *app) openPreview(path string) {
-	a.previewTarget = path
-	a.openFileMode(path, -1, -1, true)
+	a.openFileMode(path, true, nil)
 }
 
 func (a *app) openFileAt(path string, start, end int) {
-	a.openFileMode(path, start, end, false)
+	a.openFileMode(path, false, func(st *editor.State) { st.Select(start, end) })
 }
 
-func (a *app) openFileMode(path string, start, end int, preview bool) {
+// File links and command-line arguments use one-based lines and columns.
+func (a *app) openFileLine(path string, line, column int) {
+	if line <= 0 {
+		a.openFile(path)
+		return
+	}
+	a.openFileMode(path, false, func(st *editor.State) { st.GoTo(editor.Pos{Line: line - 1, Col: max(0, column-1)}) })
+}
+
+// Keep the destination with its read. Only the newest request for a path
+// can install a buffer and its matching disk stamp.
+func (a *app) openFileMode(path string, preview bool, jump func(*editor.State)) {
+	a.openVersion++
+	version, pane := a.openVersion, a.focusPane
+	a.previewTarget = path
+	var from location
+	if !a.navGoing {
+		from = a.currentLocation()
+	}
 	for i, f := range a.tabs {
 		if f.path == path && f.diff == nil {
-			a.rememberNavigation(path, start)
 			if !preview {
 				f.preview = false
 			}
 			a.focusTab(i)
-			a.noteRecent(path)
-			if start >= 0 && f.state != nil {
-				f.state.Select(start, end)
-			}
-			a.takeCaret(path, f)
-			a.takeSymbol(path, f)
+			a.finishOpen(f, from, jump)
 			return
 		}
 	}
 	if !a.requireProject() {
 		return
 	}
-	a.rememberNavigation(path, start)
-	switch previewKindOf(path) {
+	kind := previewKindOf(path)
+	if kind != viewText {
+		a.rememberNavigation(from, path)
+	}
+	switch kind {
 	case viewImage:
 		a.openPreviewBinary(path, preview, true)
 		return
@@ -792,40 +797,50 @@ func (a *app) openFileMode(path string, start, end int, preview bool) {
 		a.openPreviewBinary(path, preview, false)
 		return
 	}
-	generation := a.generation
-	backend := a.backend
-	ctx := a.projectCtx
+	generation, backend, ctx := a.generation, a.backend, a.projectCtx
+	origin := a.paneTab(pane)
+	var revision uint64
+	if origin != nil && origin.state != nil {
+		revision = origin.state.Buffer.Version()
+	}
+	a.reading[path] = version
 	go func() {
 		text, stamp, err := backend.ReadFile(ctx, path)
 		a.update(func() {
-			if generation != a.generation {
+			if generation != a.generation || a.reading[path] != version {
 				return
 			}
-			if preview && a.previewTarget != path {
-				// Another preview was asked for after this one: this read
-				// is stale, and would take its place.
+			delete(a.reading, path)
+			if ctx.Err() != nil {
+				return
+			}
+			// Independent opens keep their tabs even if another one finished first.
+			// A superseded preview must never replace the current tab.
+			background := version != a.openVersion
+			if origin != nil {
+				background = background || origin != a.paneTab(pane) || origin.state != nil && origin.state.Buffer.Version() != revision
+			}
+			if preview && (background || pane != a.focusPane) {
 				return
 			}
 			if err != nil {
 				if isBinaryReadError(err) {
-					// Not text, or too large to edit: the bytes still show.
+					a.rememberNavigation(from, path)
 					a.openPreviewBinary(path, preview, false)
 					return
 				}
 				a.report(err)
 				return
 			}
-			for i, f := range a.tabs {
-				if f.path == path && f.diff == nil {
-					a.focusTab(i)
-					a.noteRecent(path)
-					a.stamps[path] = stamp
-					a.updateWatchTargets()
-					if start >= 0 && f.state != nil {
-						f.state.Select(start, end)
-					}
+			// Session restore can install the same file while the read is in flight.
+			// Keep its buffer and never apply disk offsets to newer edits.
+			if restored := a.tabForPath(path); restored != nil {
+				if background || pane != a.focusPane || restored.state == nil || restored.state.Buffer.Modified() || restored.original != text {
 					return
 				}
+				a.focusTab(a.globalTabIndex(path))
+				a.finishOpen(restored, from, jump)
+				return
 			}
 			b := editor.NewBuffer(text)
 			b.SetLanguage(a.languageForFile(path))
@@ -855,21 +870,35 @@ func (a *app) openFileMode(path string, start, end int, preview bool) {
 					a.runHTTPAtCursor()
 				}
 			}
-			a.placeTab(tab, preview)
-			a.noteRecent(path)
+			if background || pane != a.focusPane {
+				a.placeBackgroundTab(tab, pane, !background)
+				if jump != nil {
+					jump(tab.state)
+				}
+			} else {
+				a.placeTab(tab, preview)
+				a.finishOpen(tab, from, jump)
+			}
 			a.stamps[path] = stamp
 			a.watchVersion++
 			a.updateWatchTargets()
 			a.refreshDiffBase(tab)
 			a.lspDidOpen(tab)
 			a.debugMarks(tab)
-			if start >= 0 {
-				tab.state.Select(start, end)
-			}
-			a.takeCaret(path, tab)
-			a.takeSymbol(path, tab)
 		})
 	}()
+}
+
+func (a *app) finishOpen(tab *fileTab, from location, jump func(*editor.State)) {
+	if jump != nil && tab.state != nil {
+		if tab.view != viewText {
+			a.showDocumentSource(tab, a.focusPane)
+		}
+		jump(tab.state)
+		a.panelFocus = "editor"
+	}
+	a.rememberNavigation(from, tab.path)
+	a.noteRecent(tab.path)
 }
 
 // placeTab puts a new tab in the editor, or in the place of the preview it
@@ -964,12 +993,7 @@ func (a *app) closeTab(index int) {
 					f.commitDiff.cancel()
 				}
 				a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
-				if i < a.selected {
-					a.selected--
-				}
-				if a.selected >= len(a.tabs) {
-					a.selected = len(a.tabs) - 1
-				}
+				a.selected = selectionAfterClose(a.selected, i, len(a.tabs))
 				a.removePaneTabs(map[*fileTab]bool{f: true})
 				delete(a.stamps, f.path)
 				a.lspDidClose(f)
@@ -1022,6 +1046,10 @@ func (a *app) refreshGit() {
 	}()
 }
 func (a *app) gitAction(fn func() error) {
+	a.runGitAction(fn, a.invalidateGitHistory)
+}
+
+func (a *app) runGitAction(fn func() error, onSuccess func()) {
 	if !a.requireProject() {
 		return
 	}
@@ -1043,9 +1071,8 @@ func (a *app) gitAction(fn func() error) {
 			// worktree has, and the menus read that.
 			a.refreshWorktrees()
 			a.refreshGitOperation()
-			if a.bottomTab == "git" {
-				a.logLoaded = false
-				a.loadLog()
+			if err == nil && onSuccess != nil {
+				onSuccess()
 			}
 		})
 	}()
@@ -1108,7 +1135,7 @@ func (a *app) newTerminal() {
 	if root == "" {
 		return
 	}
-	a.showBottom = true
+	a.showTerminal()
 	opts := terminal.Options{Dir: root, ShellIntegration: true, Padding: terminal.Padding{X: 12, Y: 8}, Font: terminal.Font{Size: a.fontSize}, CopyOnSelect: terminal.CopyOnSelectClipboard}
 	var remote core.Connection
 	connected := a.connection != nil && (a.connection.Kind == core.KindDocker || (a.connection.Kind == core.KindSSH && a.connection.Auth != ""))

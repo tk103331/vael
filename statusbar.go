@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -136,6 +137,128 @@ func (a *app) lineEndingWidget(c *ui.Context, p palette, f *fileTab) {
 		}
 		if m.Item("CRLF（Windows）").Chosen() {
 			f.state.Buffer.SetLineEnding("\r\n")
+		}
+	})
+}
+
+func (a *app) statusBar(c *ui.Context, p palette) {
+	w, _ := c.Size()
+	compact := w < 800
+	text := func(value string) ui.Element {
+		return ui.Text(c, value).FontSize(11).TextColor(p.muted).MinWidth(0).SingleLine().Ellipsis("…")
+	}
+	ui.Row(c).FillWidth().Height(statusBarHeight).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+		status := "本地"
+		if a.connection != nil {
+			status = "已连接 · " + strings.ToUpper(a.connection.Kind)
+			if a.environmentInfo.OS != "" {
+				status += " · " + a.environmentInfo.OS + "/" + a.environmentInfo.Arch
+			}
+		}
+		if a.disconnected {
+			status = "连接已断开"
+			if !a.reconnectOff {
+				status += " · 自动重连中"
+				if a.reconnectAttempt > 1 {
+					status += fmt.Sprintf("（第 %d 次）", a.reconnectAttempt)
+				}
+			}
+		}
+		if a.connecting {
+			status = "正在连接…"
+		}
+		stateLabel := text(status).MinWidth(32).MaxWidth(210)
+		if a.disconnected || a.connecting {
+			stateLabel.MinWidth(88).TextColor(p.warn).Tooltip(status)
+		}
+		if a.connectionError != "" {
+			stateLabel.Tooltip(status + " · " + a.connectionError)
+		} else if a.connection != nil && (a.environmentInfo.Version != "" || a.environmentInfo.Home != "") {
+			details := []string{status}
+			if version := a.environmentInfo.Version; version != "" {
+				details = append(details, "核心 "+version)
+			}
+			if home := a.environmentInfo.Home; home != "" {
+				details = append(details, "HOME "+home)
+			}
+			stateLabel.Tooltip(strings.Join(details, " · "))
+		}
+		if a.connection != nil && !a.connecting && a.disconnected {
+			if smallIconButton(c, refreshIcon, "重新连接", p) {
+				a.reconnect()
+			}
+			if !a.reconnectOff {
+				if smallIconButton(c, xIcon, "停止重连", p) {
+					a.stopReconnect()
+				}
+			}
+		}
+		if a.connecting {
+			if smallIconButton(c, xIcon, "取消连接", p) {
+				a.cancelConnection()
+			}
+		}
+		if a.task.running {
+			if quiet(c, "任务运行中…", false, p) {
+				a.showLeftPanel("tasks")
+			}
+		}
+		if a.repo != nil {
+			ui.Icon(c, gitIcon).Size(12, 12).Shrink(0).TextColor(p.muted)
+			text(a.repo.Branch).MaxWidth(160).Tooltip(a.repo.Branch)
+			text(fmt.Sprintf("%d 项变更", len(a.repo.Changes))).Shrink(0)
+		} else if !compact {
+			text("无 Git 仓库")
+		}
+		// What the language server of the file says, and a way to
+		// its settings.
+		if labelText := a.lspStatus(); labelText != "" {
+			label := text(labelText).MaxWidth(160)
+			if problems := a.lspProblemText(); problems != "" {
+				label.Tooltip(problems)
+			}
+			if a.lspProblems() > 0 {
+				label.Cursor(ui.CursorPointer)
+			}
+		}
+		if text := a.debugStatus(); text != "" {
+			if quiet(c, text, false, p) {
+				a.showBottomPanel("debug")
+			}
+		}
+		if f := a.active(); f != nil && !compact {
+			path := f.path
+			if f.chat != nil {
+				path = "Agent · " + a.chatTitleOf(f.chat)
+			} else if rel, err := a.relativePath(a.root, path); err == nil {
+				path = rel
+			}
+			text(path).Tooltip(path)
+		}
+		ui.Spacer(c)
+		if f := a.active(); f != nil && f.state != nil {
+			pos := f.state.CursorPos()
+			text(fmt.Sprintf("行 %d，列 %d", pos.Line+1, pos.Col+1)).Shrink(0).FontFeatures("tnum")
+			if selection := []rune(f.state.SelectedText()); len(selection) > 0 {
+				text(fmt.Sprintf("选中 %d 字符", len(selection))).FontFeatures("tnum")
+			}
+			state := "已保存"
+			if f.state.Buffer.Modified() {
+				state = "未保存"
+			}
+			if f.saving {
+				state = "正在保存…"
+			}
+			save := text(state).Shrink(0)
+			if state != "已保存" {
+				save.TextColor(p.accent)
+			}
+			if !compact {
+				text("UTF-8")
+			}
+			a.indentWidget(c, p, f)
+			a.lineEndingWidget(c, p, f)
+			text(strings.TrimPrefix(filepath.Ext(f.path), ".")).MaxWidth(80)
 		}
 	})
 }
