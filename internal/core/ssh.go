@@ -375,7 +375,7 @@ func (s *sshTerminalConn) Close() error {
 	return err
 }
 
-func (c Connection) sshTerminal(ctx context.Context) (io.ReadWriteCloser, error) {
+func (c Connection) sshTerminal(ctx context.Context, argv []string) (io.ReadWriteCloser, error) {
 	client, err := c.sshClient(ctx)
 	if err != nil {
 		return nil, err
@@ -403,7 +403,7 @@ func (c Connection) sshTerminal(ctx context.Context) (io.ReadWriteCloser, error)
 		client.Close()
 		return nil, err
 	}
-	if err := session.Shell(); err != nil {
+	if err := session.Start(c.sshTerminalCommand(argv)); err != nil {
 		input.Close()
 		session.Close()
 		client.Close()

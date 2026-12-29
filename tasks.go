@@ -309,11 +309,16 @@ func (a *app) sendToTerminal(command string) {
 	if command == "" {
 		return
 	}
-	if a.termSelected < 0 || a.termSelected >= len(a.terms) {
+	current := a.currentTerminal()
+	if current == nil {
 		a.message = "请先在下方打开一个终端，再发送命令。"
 		return
 	}
-	a.terms[a.termSelected].term.Paste(command + "\n")
+	if current.script {
+		a.message, a.messageKind = "请选择 Shell 终端发送命令。", "info"
+		return
+	}
+	current.term.Paste(command + "\n")
 }
 
 // rememberTask keeps the commands that were run, so that they can be run

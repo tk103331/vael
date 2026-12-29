@@ -57,6 +57,11 @@ func (a *app) prepareSave(tab *fileTab) {
 // saveTab saves a file, as the settings ask it to be saved: the text is
 // tidied, the language server may format it, and then it is written.
 func (a *app) saveTab(tab *fileTab) {
+	a.saveTabThen(tab, nil)
+}
+
+// Run a follow-up only after the same buffer was saved successfully.
+func (a *app) saveTabThen(tab *fileTab, saved func()) {
 	if tab == nil || tab.state == nil || tab.saving {
 		return
 	}
@@ -64,37 +69,41 @@ func (a *app) saveTab(tab *fileTab) {
 	// preview.
 	tab.preview = false
 	a.prepareSave(tab)
-	if a.formatOnSave && a.formatDocument(tab, func() { a.writeFile(tab) }) {
+	if a.formatOnSave && a.formatDocument(tab, func() { a.writeFile(tab, saved) }) {
 		return
 	}
-	a.writeFile(tab)
+	a.writeFile(tab, saved)
 }
 
 // writeFile writes what the buffer of a file holds.
-func (a *app) writeFile(tab *fileTab) {
+func (a *app) writeFile(tab *fileTab, saved func()) {
 	if tab == nil || tab.state == nil || tab.saving {
 		return
 	}
 	tab.saving = true
+	path := tab.path
 	text, original := tab.state.Buffer.String(), tab.original
 	generation := a.generation
 	backend := a.backend
 	ctx := a.projectCtx
 	go func() {
-		stamp, err := backend.Save(ctx, tab.path, original, text)
+		stamp, err := backend.Save(ctx, path, original, text)
 		a.update(func() {
 			if generation != a.generation {
 				return
 			}
 			tab.saving = false
 			a.report(err)
-			if err == nil {
+			if err == nil && tab.path == path {
 				tab.original = text
 				a.stamps[tab.path] = stamp
 				delete(a.stale, tab.path)
 				a.lspDidSave(tab, text)
 				if text == tab.state.Buffer.String() {
 					tab.state.Buffer.MarkSaved()
+					if saved != nil {
+						saved()
+					}
 				}
 				a.refreshGit()
 				if strings.HasSuffix(strings.ReplaceAll(tab.path, `\`, "/"), "/"+launchJSON) {

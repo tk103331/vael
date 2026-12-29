@@ -10,8 +10,9 @@ import (
 	"vael/internal/core"
 )
 
-// commitDiff keeps all the files of one immutable commit in a single tab.
+// commitDiff keeps a multi-file comparison in a single tab.
 type commitDiff struct {
+	working                                   bool
 	hash, parent, subject, author, date, body string
 	// compare is the branch or revision this diff compares the working
 	// tree with, when it is not a commit of its own; worktree is the
@@ -26,6 +27,7 @@ type commitDiff struct {
 }
 
 type commitDiffFile struct {
+	review               *reviewChange
 	code, path, original string
 	diff                 *editor.DiffState
 	folded               bool
@@ -40,7 +42,11 @@ func (a *app) openCommitDiff(hash, subject string) {
 	}
 	// Both history lists may name the same commit with different hash lengths.
 	for i, tab := range a.tabs {
-		if d := tab.commitDiff; d != nil && (strings.HasPrefix(d.hash, hash) || strings.HasPrefix(hash, d.hash)) {
+		d := tab.commitDiff
+		if d == nil || d.working || d.compare != "" || d.worktree != "" || d.hash == "" {
+			continue
+		}
+		if strings.HasPrefix(d.hash, hash) || strings.HasPrefix(hash, d.hash) {
 			a.focusTab(i)
 			return
 		}
@@ -173,7 +179,13 @@ func readCommitDiffFile(ctx context.Context, backend *core.Client, root string, 
 func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) {
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Row(c).FillWidth().Height(32).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			if d.compare != "" {
+			if d.working {
+				ui.Icon(c, diffIcon).Size(13, 13).TextColor(p.accent)
+				ui.Text(c, reviewTitle).FontSize(12).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				if smallIconButton(c, refreshIcon, "刷新未提交更改", p) {
+					a.refreshGit()
+				}
+			} else if d.compare != "" {
 				ui.Icon(c, branchIcon).Size(13, 13).TextColor(p.accent)
 				ui.Text(c, "与 "+d.compare+" 比较").FontSize(12).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 				if d.parent != "" {
@@ -184,7 +196,11 @@ func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) 
 				ui.Text(c, shortCommit(d.hash)).Font("monospace").FontSize(11).TextColor(p.accent)
 				ui.Text(c, d.subject).FontSize(12).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(d.body)
 			}
-			ui.Textf(c, "%d 个文件", len(d.files)).FontSize(10.5).TextColor(p.muted)
+			count := "%d 个文件"
+			if d.working {
+				count = "%d 项更改"
+			}
+			ui.Textf(c, count, len(d.files)).FontSize(10.5).TextColor(p.muted)
 			a.diffLayoutControls(c, p)
 		})
 		ui.Divider(c)
@@ -198,29 +214,8 @@ func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) 
 				}
 				for i := range d.files {
 					f := &d.files[i]
-					ui.Column(c).Key(f.path).FillWidth().Shrink(0).Children(func() {
-						b := ui.ButtonBase(c).FillWidth().Height(30).Shrink(0).Padding(0, 10).Gap(7).
-							Background(p.wash).AlignItems(ui.Center).Label("折叠差异：" + f.path)
-						if b.Hovered() {
-							b.Background(p.edge)
-						}
-						b.Children(func() {
-							icon := chevronDownIcon
-							if f.folded {
-								icon = chevronRightIcon
-							}
-							ui.Icon(c, icon).Size(10, 10).TextColor(p.muted)
-							ui.Text(c, f.code[:1]).FontSize(11).FontWeight(650).TextColor(logCodeColor(f.code, p))
-							name := f.path
-							if f.original != f.path {
-								name = f.original + " → " + f.path
-							}
-							ui.Text(c, name).FontSize(11.5).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(name)
-						})
-						if b.Clicked() {
-							a.focusPaneOn(pane)
-							f.folded = !f.folded
-						}
+					ui.Column(c).Key(f.key()).FillWidth().Shrink(0).Children(func() {
+						a.commitDiffFileHeader(c, p, d, f, pane)
 						if !f.folded {
 							switch {
 							case f.diff != nil:
@@ -237,11 +232,48 @@ func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) 
 					})
 				}
 				if d.loading {
-					ui.Text(c, "正在读取提交…").FontSize(11).TextColor(p.muted).Padding(10)
+					message := "正在读取提交…"
+					if d.working {
+						message = "正在读取未提交更改…"
+					}
+					ui.Text(c, message).FontSize(11).TextColor(p.muted).Padding(10)
 				} else if d.err == "" && len(d.files) == 0 {
 					ui.Text(c, "没有文件变更").FontSize(12).TextColor(p.muted).Padding(10)
 				}
 			})
 		})
+	})
+}
+
+func (a *app) commitDiffFileHeader(c *ui.Context, p palette, d *commitDiff, f *commitDiffFile, pane int) {
+	ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(0, 6, 0, 0).Gap(5).Background(p.wash).AlignItems(ui.Center).Children(func() {
+		b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(30).Padding(0, 10).Gap(7).
+			Background(p.wash).AlignItems(ui.Center).Label("折叠差异：" + f.path)
+		if b.Hovered() {
+			b.Background(p.edge)
+		}
+		b.Children(func() {
+			icon := chevronDownIcon
+			if f.folded {
+				icon = chevronRightIcon
+			}
+			ui.Icon(c, icon).Size(10, 10).TextColor(p.muted)
+			ui.Text(c, f.code[:1]).FontSize(11).FontWeight(650).TextColor(logCodeColor(f.code, p))
+			name := f.path
+			if f.original != f.path {
+				name = f.original + " → " + f.path
+			}
+			ui.Text(c, name).FontSize(11.5).TextColor(p.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(name)
+		})
+		if b.Clicked() {
+			a.focusPaneOn(pane)
+			f.folded = !f.folded
+			if d.working && !f.folded {
+				a.loadReviewFiles(d)
+			}
+		}
+		if f.review != nil {
+			a.reviewActions(c, p, f.review, pane)
+		}
 	})
 }

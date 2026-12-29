@@ -77,8 +77,9 @@ type Session struct {
 	PageGuide int
 	// Theme is the theme of the window, and Icons the theme of the marks
 	// of files; Dark is what a session from before them has.
-	Theme string
-	Icons string
+	Theme         string
+	Icons         string
+	TerminalTheme int // follow the editor, light or dark
 	// FontFamily is the family of the editor's text; the system's
 	// monospaced one when empty.
 	FontFamily string

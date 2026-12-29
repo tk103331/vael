@@ -40,6 +40,9 @@ type FileBytes struct {
 }
 
 type params struct {
+	Staged    bool                       `json:"staged,omitempty"`
+	Line      int                        `json:"line,omitempty"`
+	Token     string                     `json:"token,omitempty"`
 	Path      string                     `json:"path,omitempty"`
 	Host      string                     `json:"host,omitempty"`
 	URL       string                     `json:"url,omitempty"`
@@ -87,7 +90,7 @@ func (Service) Handle(ctx context.Context, method string, raw json.RawMessage) (
 	case "info":
 		home, err := os.UserHomeDir()
 		return Info{Protocol: ProtocolVersion, Version: Version, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, Features: []string{
-			FeatureWatch, FeatureStreamRun, FeatureReplace, FeatureSymbols, FeatureClone, FeatureLSP, FeatureDAP, FeatureReadBytes, FeatureWriteBytes, FeatureSearchOptions, FeatureForward,
+			FeatureWatch, FeatureStreamRun, FeatureReplace, FeatureSymbols, FeatureClone, FeatureLSP, FeatureDAP, FeatureReadBytes, FeatureWriteBytes, FeatureSearchOptions, FeatureForward, FeatureGitReview,
 		}}, err
 	case "stat":
 		info, err := os.Stat(p.Path)
@@ -144,6 +147,12 @@ func (Service) Handle(ctx context.Context, method string, raw json.RawMessage) (
 		return workspace.Clone(ctx, p.Root, p.URL, p.Name)
 	case "status":
 		return workspace.StatusContext(ctx, p.Root)
+	case "git/patch":
+		return workspace.ReadGitPatch(ctx, p.Root, p.Change, p.Staged)
+	case "git/hunk":
+		return nil, workspace.ApplyGitHunk(ctx, p.Root, p.Change, p.Staged, p.Token, p.Line)
+	case "git/blame":
+		return workspace.BlameLine(ctx, p.Root, p.Path, string(p.Data), p.Line)
 	case "stage":
 		return nil, workspace.StageContext(ctx, p.Root, p.Change)
 	case "unstage":

@@ -138,6 +138,31 @@ func (c *Client) Status(ctx context.Context, root string) (*workspace.Repository
 	}
 	return &v, nil
 }
+
+// Git review is optional so older remote cores can still open projects.
+func reviewError(err error) error {
+	if ErrorCode(err) == CodeUnsupported {
+		return &Errorf{Code: CodeUnsupported, Err: errors.New("请更新远端 vael-core 以使用 Git 审阅功能。")}
+	}
+	return err
+}
+
+func (c *Client) GitPatch(ctx context.Context, root string, change workspace.Change, staged bool) (workspace.GitPatch, error) {
+	var patch workspace.GitPatch
+	err := c.transport.Call(ctx, "git/patch", params{Root: root, Change: change, Staged: staged}, &patch)
+	return patch, reviewError(err)
+}
+
+func (c *Client) ApplyGitHunk(ctx context.Context, root string, change workspace.Change, staged bool, token string, line int) error {
+	return reviewError(c.transport.Call(ctx, "git/hunk", params{Root: root, Change: change, Staged: staged, Token: token, Line: line}, nil))
+}
+
+func (c *Client) BlameLine(ctx context.Context, root, path string, data []byte, line int) (workspace.LineCommit, error) {
+	var result workspace.LineCommit
+	err := c.transport.Call(ctx, "git/blame", params{Root: root, Path: path, Data: data, Line: line}, &result)
+	return result, reviewError(err)
+}
+
 func (c *Client) Stage(ctx context.Context, root string, change workspace.Change) error {
 	return c.transport.Call(ctx, "stage", params{Root: root, Change: change}, nil)
 }

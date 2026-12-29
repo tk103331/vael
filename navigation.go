@@ -545,7 +545,7 @@ func (a *app) snapshot() workspace.Session {
 		Section: a.section, RightSection: a.rightSection, BottomTab: a.bottomTab, GitTab: a.gitTab,
 		TabSize: a.tabSize, Indent: a.indent, Whitespace: a.whitespace, LineHeight: a.lineHeight,
 		NoGuides: !a.guides, NoAutoClose: !a.autoClose, NoNumbers: !a.numbers, PageGuide: a.pageGuide,
-		Theme: a.themeID, Icons: a.iconID, FontFamily: a.fontFamily, ActivitySize: float32(a.activitySize),
+		Theme: a.themeID, Icons: a.iconID, TerminalTheme: a.terminalTheme, FontFamily: a.fontFamily, ActivitySize: float32(a.activitySize),
 		AutoSave: a.autoSave, TrimOnSave: a.trimOnSave, FinalNewline: a.finalNewline,
 		FormatOnSave: a.formatOnSave, Minimap: &a.minimap,
 		NoNotify: !a.notifyAgent, AgentIsolatedWorktree: a.agentIsolatedWorktree,
@@ -631,6 +631,7 @@ func (a *app) applyLayout(s workspace.Session) {
 		a.themeID = a.themeOfDark("vael-dark", s.Dark)
 	}
 	a.setTheme(a.themeID)
+	a.setTerminalTheme(s.TerminalTheme)
 	if s.Icons != "" {
 		a.iconID = s.Icons
 	}
@@ -745,7 +746,7 @@ func (a *app) restoreFiles(s workspace.Session) {
 				selected = len(tabs)
 			}
 			tab := &fileTab{path: file.Path, original: text, state: state}
-			tab.state.OnDefinition = func(offset int) { a.defineAt(tab, offset) }
+			a.bindSourceActions(tab)
 			tabs = append(tabs, tab)
 		}
 		a.update(func() {
@@ -820,7 +821,7 @@ func (a *app) quickOpenFile(path string, line, column int, symbol string) {
 		return
 	}
 	a.openFileMode(full, false, func(st *editor.State) {
-		for _, decl := range workspace.SymbolsInFile(full, st.Buffer.String()) {
+		for _, decl := range documentSymbols(full, st.Buffer.Snapshot()) {
 			if strings.EqualFold(decl.Name, symbol) {
 				st.GoTo(editor.Pos{Line: decl.Line - 1, Col: decl.Column - 1})
 				return
@@ -863,7 +864,7 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 	var symbols []workspace.Symbol
 	f := a.active()
 	if f != nil && f.state != nil {
-		symbols = workspace.SymbolsInFile(f.path, f.state.Buffer.String())
+		symbols = f.localSymbols()
 	}
 	matches := workspace.MatchSymbols(symbols, parts.symbol, 80)
 	w, h := c.Size()
@@ -881,7 +882,7 @@ func (a *app) symbolQuickOpen(c *ui.Context, p palette, parts quickQueryParts) {
 			})
 			state := pickerList(input, a.quickQuery, &a.quickSelected, len(matches))
 			state.SelectionColor, state.SelectionTextColor = p.selected, p.text
-			state.Key = func(i int) any { return matches[i].Path + "|" + matches[i].Name }
+			state.Key = func(i int) any { return matches[i].Path + "|" + strconv.Itoa(matches[i].Offset) }
 			state.Label = func(i int) string { return matches[i].Name }
 			list := ui.List(c, state, len(matches), func(i int) {
 				symbol := matches[i]
@@ -920,7 +921,9 @@ func (a *app) symbolJump(tab *fileTab, symbol workspace.Symbol) {
 	if tab == nil || tab.state == nil {
 		return
 	}
-	a.openFileLine(tab.path, symbol.Line, symbol.Column)
+	if !a.jumpMarkdownPreview(tab, symbol) {
+		a.openFileLine(tab.path, symbol.Line, symbol.Column)
+	}
 }
 
 // nextDeclaration moves the caret to the name of the next or previous
@@ -933,14 +936,17 @@ func (a *app) nextDeclaration(delta int) {
 		return
 	}
 	var symbols []workspace.Symbol
-	for _, symbol := range workspace.SymbolsInFile(tab.path, tab.state.Buffer.String()) {
+	for _, symbol := range tab.localSymbols() {
 		switch symbol.Kind {
-		case "func", "method", "class":
+		case "func", "method", "class", "H1", "H2", "H3", "H4", "H5", "H6":
 			symbols = append(symbols, symbol)
 		}
 	}
 	if len(symbols) == 0 {
 		a.message, a.messageKind = "这个文件里没有函数或类。", "info"
+		if markdownExt(tab.path) {
+			a.message = "该文档没有标题。"
+		}
 		return
 	}
 	sort.SliceStable(symbols, func(i, j int) bool { return symbols[i].Offset < symbols[j].Offset })

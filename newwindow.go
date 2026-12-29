@@ -76,6 +76,10 @@ const newWindowFlag = "--new-window"
 
 const cliUsage = `用法：vael [选项] [目录或文件…]
 
+定位文件（行列从 1 开始，已存在的路径优先）：
+  vael main.go:12:5
+  vael main.go 12 5
+
 选项：
   --cwd DIR                 设置工作目录，所有相对路径以此为基准
   --new-window              在新窗口打开
@@ -111,11 +115,15 @@ func parseLaunchOptions(args []string, currentDir string) (launchOptions, error)
 		}
 		options.cwd = absolute
 	}
+	base := options.cwd
 	operands := []string{}
+	literalFrom := len(args)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			literalFrom = len(operands)
 			operands = append(operands, args[i+1:]...)
+			options.explicit = options.explicit || len(operands) != 0
 			break
 		}
 		switch {
@@ -195,6 +203,9 @@ func parseLaunchOptions(args []string, currentDir string) (launchOptions, error)
 			options.explicit = true
 		}
 	}
+	if !filepath.IsAbs(options.cwd) {
+		options.cwd = filepath.Join(base, options.cwd)
+	}
 	absCwd, err := filepath.Abs(options.cwd)
 	if err != nil {
 		return options, fmt.Errorf("工作目录无效：%w", err)
@@ -206,20 +217,48 @@ func parseLaunchOptions(args []string, currentDir string) (launchOptions, error)
 		}
 		return options, fmt.Errorf("工作目录不是文件夹：%s", options.cwd)
 	}
-	for _, operand := range operands {
-		name := operand
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(options.cwd, name)
+	resolve := func(name string) string {
+		if filepath.IsAbs(name) {
+			return filepath.Clean(name)
 		}
-		name, err = filepath.Abs(name)
-		if err != nil {
-			return options, err
+		return filepath.Join(options.cwd, name)
+	}
+	// A numeric filename must remain openable alongside another file.
+	position := func(i int) (int, bool) {
+		if i >= len(operands) || i >= literalFrom {
+			return 0, false
 		}
-		if info, statErr := os.Stat(name); statErr == nil && info.IsDir() {
+		n, err := strconv.Atoi(operands[i])
+		if err != nil || n <= 0 {
+			return 0, false
+		}
+		_, err = os.Stat(resolve(operands[i]))
+		return n, os.IsNotExist(err)
+	}
+	for i := 0; i < len(operands); i++ {
+		name := resolve(operands[i])
+		info, statErr := os.Stat(name)
+		if statErr == nil && info.IsDir() {
 			options.root = name
 			continue
 		}
-		options.files = append(options.files, launchFile{path: name, line: -1, col: -1})
+		file := launchFile{path: name, line: -1, col: -1}
+		if i < literalFrom {
+			if statErr != nil {
+				if loc, err := parseLaunchLocation(operands[i]); err == nil {
+					loc.path = resolve(loc.path)
+					file = loc
+				}
+			} else if line, ok := position(i + 1); ok {
+				i++
+				file.line, file.col = line, 1
+				if col, ok := position(i + 1); ok {
+					i++
+					file.col = col
+				}
+			}
+		}
+		options.files = append(options.files, file)
 	}
 	for i := range options.files {
 		if !filepath.IsAbs(options.files[i].path) {

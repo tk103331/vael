@@ -1104,10 +1104,14 @@ func (a *app) formatDocument(tab *fileTab, done func()) bool {
 	}
 	text := tab.state.Buffer.String()
 	state := tab.state
+	path, generation, version := tab.path, a.generation, state.Buffer.Version()
 	session.wire.request("textDocument/formatting", map[string]any{
 		"textDocument": map[string]any{"uri": fileURI(tab.path)},
 		"options":      map[string]any{"tabSize": 4, "insertSpaces": true},
 	}, func(result json.RawMessage, err error) {
+		if a.generation != generation || tab.path != path || a.tabForPath(path) != tab || tab.state != state || state.Buffer.Version() != version {
+			return
+		}
 		if err != nil {
 			a.message = "格式化失败：" + err.Error()
 			return

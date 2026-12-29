@@ -107,9 +107,15 @@ func Git(dir string, args ...string) (string, error) {
 	return GitContext(context.Background(), dir, args...)
 }
 func GitContext(parent context.Context, dir string, args ...string) (string, error) {
+	return gitWithInput(parent, dir, "", args...)
+}
+func gitWithInput(parent context.Context, dir, input string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	data, err := cmd.Output()
 	if err != nil {
 		if e, ok := err.(*exec.ExitError); ok {
@@ -172,8 +178,8 @@ func Stage(root string, c Change) error {
 	return StageContext(context.Background(), root, c)
 }
 func StageContext(ctx context.Context, root string, c Change) error {
-	args := []string{"add", "--", c.Path}
-	if c.Original != "" {
+	args := []string{"--literal-pathspecs", "add", "--", c.Path}
+	if c.Original != "" && len(c.Code) == 2 && c.Code[1] == 'R' {
 		args = append(args, c.Original)
 	}
 	_, err := GitContext(ctx, root, args...)
@@ -184,11 +190,11 @@ func Unstage(root string, c Change) error {
 	return UnstageContext(context.Background(), root, c)
 }
 func UnstageContext(ctx context.Context, root string, c Change) error {
-	args := []string{"reset", "-q", "HEAD", "--", c.Path}
+	args := []string{"--literal-pathspecs", "reset", "-q", "HEAD", "--", c.Path}
 	if _, err := GitContext(ctx, root, "rev-parse", "--verify", "HEAD"); err != nil {
-		args = []string{"rm", "--cached", "--", c.Path}
+		args = []string{"--literal-pathspecs", "rm", "--cached", "--", c.Path}
 	}
-	if c.Original != "" {
+	if c.Original != "" && strings.HasPrefix(c.Code, "R") {
 		args = append(args, c.Original)
 	}
 	_, err := GitContext(ctx, root, args...)

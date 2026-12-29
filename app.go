@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"vael/internal/core"
@@ -37,6 +36,9 @@ type fileTab struct {
 	htmlPreview   *mygo.WebView
 	htmlVersion   uint64
 	image         ui.ImageSource
+	viewport      imageViewport
+	markdown      markdownPreviewState
+	outline       documentOutline
 	svg           *ui.SVG
 	svgVersion    uint64
 	svgErr        string
@@ -72,10 +74,6 @@ type fileTab struct {
 	miniInk     []miniLineInk
 	miniHeight  float32
 	miniContent float32
-}
-type shellTab struct {
-	term *terminal.Terminal
-	name string
 }
 type remoteProjectPicker struct {
 	path    string
@@ -185,6 +183,7 @@ type app struct {
 	runConfigurations                workspace.RunConfigurationStore
 	gitOperation                     string
 	gitOperationRequest              int
+	gitStatusRequest                 int
 	taskHistory                      []string
 	taskCancel                       context.CancelFunc
 	taskDetectCancel                 context.CancelFunc
@@ -226,6 +225,8 @@ type app struct {
 	rightSelected                    int
 	terms                            []*shellTab
 	termSelected                     int
+	shellNumber                      int
+	terminalTheme                    int
 	sidebar, showBottom, dark, wrap  bool
 	panelFocus                       string
 	panelInputHandle                 ui.Handle
@@ -644,7 +645,7 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.detectedRunConfigs = nil
 	a.loadDetectedRunConfigurations()
 	a.splitPreviewPath = ""
-	a.selected, a.termSelected = -1, -1
+	a.selected, a.termSelected, a.shellNumber = -1, -1, 0
 	a.clearHistory()
 	a.entries, a.expanded, a.loading = map[string][]workspace.Entry{}, map[string]bool{root: true}, map[string]bool{}
 	a.forgetFileStamps()
@@ -847,29 +848,7 @@ func (a *app) openFileMode(path string, preview bool, jump func(*editor.State)) 
 			font := a.editorFont()
 			tab := &fileTab{path: path, original: text, preview: preview,
 				state: &editor.State{Buffer: b, KeepScrollbars: true, Font: font}}
-			tab.state.OnDefinition = func(offset int) { a.defineAt(tab, offset) }
-			tab.state.ContextMenu = func(m *ui.Menu) {
-				if m.Item("复制路径").Chosen() {
-					mygo.Clipboard.WriteText(tab.path)
-				}
-				linkMenu(m, a, tab)
-				if m.Item("在文件树中显示").Chosen() {
-					a.revealInTree(tab.path)
-					a.sidebar = true
-					a.section = "files"
-				}
-				m.Separator()
-				if m.Item("重命名…").Chosen() {
-					a.renameTarget, a.renameValue = tab.path, filepath.Base(tab.path)
-				}
-				m.Separator()
-				if m.Item("添加到对话").Chosen() {
-					a.addSelectionToAgent(tab)
-				}
-				if isHTTPFile(tab.path) && m.Item("运行当前 HTTP 请求").Chosen() {
-					a.runHTTPAtCursor()
-				}
-			}
+			a.bindSourceActions(tab)
 			if background || pane != a.focusPane {
 				a.placeBackgroundTab(tab, pane, !background)
 				if jump != nil {
@@ -887,6 +866,36 @@ func (a *app) openFileMode(path string, preview bool, jump func(*editor.State)) 
 			a.debugMarks(tab)
 		})
 	}()
+}
+
+// Restored tabs offer the same actions as newly opened files.
+func (a *app) bindSourceActions(tab *fileTab) {
+	tab.state.OnDefinition = func(offset int) { a.defineAt(tab, offset) }
+	tab.state.ContextMenu = func(m *ui.Menu) {
+		if m.Item("复制路径").Chosen() {
+			mygo.Clipboard.WriteText(tab.path)
+		}
+		linkMenu(m, a, tab)
+		if m.Item("在文件树中显示").Chosen() {
+			a.revealInTree(tab.path)
+			a.sidebar = true
+			a.section = "files"
+		}
+		m.Separator()
+		if m.Item("重命名…").Chosen() {
+			a.renameTarget, a.renameValue = tab.path, filepath.Base(tab.path)
+		}
+		m.Separator()
+		if m.Item("添加到对话").Chosen() {
+			a.addSelectionToAgent(tab)
+		}
+		if scriptKind(tab) != "" && m.Item("在终端运行当前脚本").Chosen() {
+			a.runScript(tab)
+		}
+		if isHTTPFile(tab.path) && m.Item("运行当前 HTTP 请求").Chosen() {
+			a.runHTTPAtCursor()
+		}
+	}
 }
 
 func (a *app) finishOpen(tab *fileTab, from location, jump func(*editor.State)) {
@@ -1013,6 +1022,8 @@ func (a *app) refreshGit() {
 		return
 	}
 	a.refreshing = true
+	a.gitStatusRequest++
+	request := a.gitStatusRequest
 	operationRequest := a.gitOperationRequest
 	root, generation := a.root, a.generation
 	backend := a.backend
@@ -1020,7 +1031,7 @@ func (a *app) refreshGit() {
 	go func() {
 		repo, err := backend.Status(ctx, root)
 		a.update(func() {
-			if generation != a.generation {
+			if generation != a.generation || request != a.gitStatusRequest {
 				return
 			}
 			a.refreshing = false
@@ -1032,6 +1043,11 @@ func (a *app) refreshGit() {
 			}
 			if err != nil {
 				a.gitError = err.Error()
+			}
+			for _, tab := range a.tabs {
+				if d := tab.commitDiff; d != nil && d.working {
+					a.refreshReview(d)
+				}
 			}
 			// A file that was opened before the repository was known has
 			// no base yet: it is given one.
@@ -1066,6 +1082,8 @@ func (a *app) runGitAction(fn func() error, onSuccess func()) {
 			}
 			a.gitBusy = false
 			a.report(err)
+			// Supersede a status read started before this index change.
+			a.refreshing = false
 			a.refreshGit()
 			// A checkout or a worktree removal changes which branch each
 			// worktree has, and the menus read that.
@@ -1127,64 +1145,6 @@ func (a *app) openDiff(change workspace.Change, staged bool) {
 			}
 			a.tabs = append(a.tabs, &fileTab{path: change.Path + " · " + label, diff: &editor.DiffState{Old: before, New: after, Layout: editor.DiffSplit, KeepScrollbars: true, Font: a.editorFont(), LineHeight: a.editorLineHeight()}})
 			a.selected = len(a.tabs) - 1
-		})
-	}()
-}
-func (a *app) newTerminal() {
-	root, generation := a.root, a.generation
-	if root == "" {
-		return
-	}
-	a.showTerminal()
-	opts := terminal.Options{Dir: root, ShellIntegration: true, Padding: terminal.Padding{X: 12, Y: 8}, Font: terminal.Font{Size: a.fontSize}, CopyOnSelect: terminal.CopyOnSelectClipboard}
-	var remote core.Connection
-	connected := a.connection != nil && (a.connection.Kind == core.KindDocker || (a.connection.Kind == core.KindSSH && a.connection.Auth != ""))
-	if a.connection != nil {
-		remote = *a.connection
-		opts.Dir = ""
-		opts.ShellIntegration = false
-		if !connected {
-			command, err := a.connection.TerminalCommand()
-			if err != nil {
-				a.report(err)
-				return
-			}
-			opts.Command = append([]string{command.Program}, command.Args...)
-		}
-	}
-	go func() {
-		if connected {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			conn, err := remote.TerminalConn(ctx)
-			cancel()
-			if err != nil {
-				a.update(func() {
-					if generation == a.generation {
-						a.report(err)
-					}
-				})
-				return
-			}
-			opts.Conn = conn
-		}
-		t, err := terminal.New(opts)
-		a.update(func() {
-			if generation != a.generation {
-				if t != nil {
-					t.Close()
-				}
-				return
-			}
-			a.report(err)
-			if err != nil {
-				return
-			}
-			a.terms = append(a.terms, &shellTab{term: t, name: fmt.Sprintf("shell %d", len(a.terms)+1)})
-			a.termSelected = len(a.terms) - 1
-		}, func() {
-			if t != nil {
-				t.Close()
-			}
 		})
 	}()
 }

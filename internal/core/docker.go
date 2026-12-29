@@ -187,8 +187,11 @@ func (d *dockerTerminalConn) Close() error {
 	return err
 }
 
-func (c Connection) dockerTerminal(ctx context.Context) (io.ReadWriteCloser, error) {
-	cli, execID, attached, err := c.dockerExec(ctx, []string{"/bin/sh", "-l"}, true, true)
+func (c Connection) dockerTerminal(ctx context.Context, argv []string) (io.ReadWriteCloser, error) {
+	if len(argv) == 0 {
+		argv = []string{"/bin/sh", "-l"}
+	}
+	cli, execID, attached, err := c.dockerExec(ctx, argv, true, true)
 	if err != nil {
 		return nil, err
 	}

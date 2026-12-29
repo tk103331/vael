@@ -285,3 +285,29 @@ func TestTheSettingsScrollWhatIsTooLong(t *testing.T) {
 		t.Fatalf("the last agent is not in the window: %v %+v", ok, last)
 	}
 }
+
+func TestTerminalThemeIsIndependentAndPersists(t *testing.T) {
+	a, _ := testDispatchApp(t)
+	a.settingsOpen, a.settingsSection, a.settingsQuery = true, settingsLook, "终端配色"
+	tt := ui.NewTester(a.view, 800, 600)
+	tt.Frame()
+	if err := tt.Click("终端配色：浅色"); err != nil {
+		t.Fatal(err)
+	}
+	if a.terminalTheme != terminalLight || a.themeID != "vael-dark" {
+		t.Fatalf("terminal=%v editor=%v", a.terminalTheme, a.themeID)
+	}
+	a.toggleDark()
+	if a.terminalTheme != terminalLight {
+		t.Fatal("followed a window theme change")
+	}
+	restored, _ := testDispatchApp(t)
+	restored.applyLayout(a.snapshot())
+	if restored.terminalTheme != terminalLight {
+		t.Fatal("lost terminal theme")
+	}
+	restored.resetSettingsSection(settingsLook)
+	if restored.terminalTheme != terminalFollow || terminalColors(terminalFollow) != nil {
+		t.Fatal("appearance reset did not restore default")
+	}
+}

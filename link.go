@@ -168,6 +168,9 @@ func filepathSlash(name string) string {
 
 // linkMenu adds the link commands to a tab's or an editor's context menu.
 func linkMenu(m *ui.Menu, a *app, tab *fileTab) {
+	if tab.state != nil && a.repo != nil && m.Item("查看当前行的提交").Chosen() {
+		a.lineCommit(tab)
+	}
 	if m.Item("复制链接").Chosen() {
 		a.copyLinkTab(tab)
 	}

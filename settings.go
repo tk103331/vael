@@ -32,6 +32,7 @@ func (a *app) resetSettingsSection(id string) {
 	switch id {
 	case settingsLook:
 		a.setTheme("vael-dark")
+		a.setTerminalTheme(terminalFollow)
 		a.iconID = "badges"
 		a.fontFamily = "monospace"
 		a.fontSize = DefaultFontSize
@@ -444,6 +445,13 @@ func (a *app) lookSettings(c *ui.Context, p palette) {
 				a.iconThemeMenu(c, p)
 			}
 		})
+		mode := a.terminalTheme
+		a.settingsChoice(c, p, "终端配色", "单独设置终端的明暗主题", []settingsOption{
+			{"跟随界面", terminalFollow}, {"浅色", terminalLight}, {"深色", terminalDark},
+		}, &mode)
+		if mode != a.terminalTheme {
+			a.setTerminalTheme(mode)
+		}
 		a.settingsChoice(c, p, "图标栏大小", "左右两侧图标栏的按钮大小", []settingsOption{{"小", 24}, {"标准", 28}, {"大", 32}}, &a.activitySize)
 	})
 	a.settingsGroup(c, p, "编辑器字体", func() {

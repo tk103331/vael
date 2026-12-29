@@ -116,7 +116,7 @@ func (a *app) uninstallShellCommand() {
 // shellCommandSettings is the row of the About section that installs and
 // removes the launcher.
 func (a *app) shellCommandSettings(c *ui.Context, p palette) {
-	a.settingsRow(c, p, "命令行", "安装 vael 命令到 ~/.local/bin；支持 --cwd、--new-window、--new-file 和 --goto", func() {
+	a.settingsRow(c, p, "命令行", "安装到 ~/.local/bin，支持 vael 文件:行:列、--cwd、--new-window 和 --new-file", func() {
 		if a.shellCommandInstalled() {
 			if quiet(c, "卸载", false, p) {
 				a.uninstallShellCommand()

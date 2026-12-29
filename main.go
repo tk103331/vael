@@ -260,6 +260,7 @@ func (a *app) menus() {
 				item("项目全文搜索", "CmdOrCtrl+Shift+F", func() { a.showLeftPanel("search") }),
 				item("显示/隐藏终端", "Ctrl+`", a.toggleTerminal),
 				item("新建终端", "Ctrl+Shift+`", a.newTerminal),
+				item("拆分或合并终端", "", a.splitTerminal),
 				item("显示/隐藏右侧面板", "", func() { a.togglePanel(&a.rightPanel) }),
 				item("Agent 面板", "", func() { a.showRightPanel("agent") }),
 				item("大纲面板", "", func() { a.showRightPanel("outline") }),
@@ -309,9 +310,9 @@ func (a *app) menus() {
 				item("专注模式", "CmdOrCtrl+Shift+F12", func() { a.zen = !a.zen }),
 			}},
 			{Label: "缩放", Submenu: []*mygo.MenuItem{
-				item("放大", "CmdOrCtrl+=", func() { a.zoom(1) }),
-				item("缩小", "CmdOrCtrl+-", func() { a.zoom(-1) }),
-				item("重置缩放", "CmdOrCtrl+0", a.zoomReset),
+				item("放大", "CmdOrCtrl+=", func() { a.zoomView(1) }),
+				item("缩小", "CmdOrCtrl+-", func() { a.zoomView(-1) }),
+				item("重置缩放", "CmdOrCtrl+0", func() { a.zoomView(0) }),
 			}},
 		}},
 		{Label: "Git", Submenu: []*mygo.MenuItem{
@@ -322,6 +323,8 @@ func (a *app) menus() {
 			item("新建分支…", "", func() { a.branchPrompt = &branchPrompt{} }),
 			item("检出标签或修订…", "", func() { a.revisionPrompt = &revisionPrompt{} }),
 			mygo.Separator(),
+			item(reviewTitle, "", a.openReview),
+			item("查看当前行的提交", "", a.openLineCommit),
 			item("与分支比较…", "", a.showCompare),
 			item("查看日志", "CmdOrCtrl+Shift+G", a.showLog),
 			item("管理 Worktree…", "", a.showWorktrees),
@@ -344,6 +347,7 @@ func (a *app) menus() {
 			}},
 		}},
 		{Label: "任务", Submenu: []*mygo.MenuItem{
+			item("在终端运行当前脚本", "", a.runCurrentScript),
 			item("运行命令…", "", func() { a.showLeftPanel("tasks") }),
 			item("Go：构建项目", "", func() { a.runNamedTask("go build ./...") }),
 			item("Go：测试项目", "", func() { a.runNamedTask("go test ./...") }),

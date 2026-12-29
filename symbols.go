@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"vael/internal/workspace"
 )
 
@@ -59,6 +60,25 @@ func (a *app) loadSymbolsFrom(index workspace.FileIndex) {
 	}()
 }
 
+// Share the parsed outline between the side panel and symbol picker so
+// that typing a filter doesn't reparse a whole Markdown document.
+type documentOutline struct {
+	buffer  *editor.Buffer
+	path    string
+	version uint64
+	symbols []workspace.Symbol
+}
+
+func (f *fileTab) localSymbols() []workspace.Symbol {
+	buffer := f.state.Buffer
+	cache := &f.outline
+	if cache.buffer != buffer || cache.path != f.path || cache.version != buffer.Version() {
+		snapshot := buffer.Snapshot()
+		*cache = documentOutline{buffer, f.path, snapshot.Version(), documentSymbols(f.path, snapshot)}
+	}
+	return cache.symbols
+}
+
 // outlineView shows the declarations of the file that is open. It follows
 // the edits, as it reads the text the editor shows.
 func (a *app) outlineView(c *ui.Context, p palette) {
@@ -68,31 +88,23 @@ func (a *app) outlineView(c *ui.Context, p palette) {
 		return
 	}
 	body := ui.Column(c.Key(f.state.Buffer)).FillWidth().Grow(1).MinHeight(0)
-	type outline struct {
-		path, query string
-		version     uint64
-		symbols     []workspace.Symbol
-	}
-	cache := ui.Local(body, "outline", func() outline { return outline{} })
-	if cache.path != f.path || cache.version != f.state.Buffer.Version() || cache.symbols == nil {
-		snapshot := f.state.Buffer.Snapshot()
-		cache.path, cache.version = f.path, snapshot.Version()
-		cache.symbols = workspace.SymbolsInFile(f.path, snapshot.String())
-		if cache.symbols == nil {
-			cache.symbols = []workspace.Symbol{}
-		}
-	}
-	symbols := cache.symbols
+	query := ui.Local(body, "outline", func() string { return "" })
+	all := f.localSymbols()
+	symbols := all
 	body.Children(func() {
 		if len(symbols) == 0 {
-			ui.Text(c, "该文件没有可识别的声明。").FontSize(12).TextColor(p.muted).Padding(12)
+			message := "该文件没有可识别的声明。"
+			if markdownExt(f.path) {
+				message = "该文档没有标题。"
+			}
+			ui.Text(c, message).FontSize(12).TextColor(p.muted).Padding(12)
 			return
 		}
-		ui.Box(c).FillWidth().Padding(6, 6, 0, 6).Children(func() { a.panelFilter(c, p, "outline", &cache.query, "筛选大纲", "筛选大纲…") })
-		if cache.query != "" {
+		ui.Box(c).FillWidth().Padding(6, 6, 0, 6).Children(func() { a.panelFilter(c, p, "outline", query, "筛选大纲", "筛选大纲…") })
+		if *query != "" {
 			symbols = nil
-			for _, symbol := range cache.symbols {
-				if containsText(symbol.Name, cache.query, false) {
+			for _, symbol := range all {
+				if containsText(symbol.Name, *query, false) {
 					symbols = append(symbols, symbol)
 				}
 			}
@@ -101,11 +113,14 @@ func (a *app) outlineView(c *ui.Context, p palette) {
 			ui.Text(c, "没有匹配的声明").FontSize(11).TextColor(p.muted).Padding(8)
 			return
 		}
-		ui.List(c.Key(cache.query), nil, len(symbols), func(i int) {
+		ui.List(c.Key(*query), nil, len(symbols), func(i int) {
 			symbol := symbols[i]
 			row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 6).Gap(4).AlignItems(ui.Center).Radius(4).Label(symbol.Name).Tooltip(symbol.Name)
 			if row.Hovered() {
 				row.Background(p.edge)
+			}
+			if markdownExt(f.path) {
+				row.Padding(0, 6, 0, 6+float32(symbol.Kind[1]-'1')*10)
 			}
 			row.Children(func() {
 				ui.Text(c, symbol.Kind).FontSize(9.5).TextColor(p.accent).Width(38)
@@ -125,7 +140,9 @@ func (a *app) jumpToSymbol(f *fileTab, symbol workspace.Symbol) {
 	if f.state == nil {
 		return
 	}
-	a.openFileAt(f.path, symbol.Offset, symbol.Offset)
+	if !a.jumpMarkdownPreview(f, symbol) {
+		a.openFileAt(f.path, symbol.Offset, symbol.Offset)
+	}
 }
 
 // goToDefinition jumps to the declaration of the word under the caret, as

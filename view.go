@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"vael/internal/workspace"
@@ -1039,7 +1038,11 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 		}
 	}
 	splitPreview := a.isSplitDocumentPreview(pane, f)
-	ui.Column(c).Fill().MinWidth(0).Children(func() {
+	column := ui.Column(c).Fill().MinWidth(0)
+	if a.split && f != nil && (f.view == viewImage || f.view == viewSVG || f.view == viewMarkdown || f.inlinePreview) && column.FocusWithin() {
+		a.focusPaneOn(pane)
+	}
+	column.Children(func() {
 		if splitPreview {
 			// The preview belongs to the source tab in the other pane, so it
 			// has no second tab strip or duplicate breadcrumb of its own.
@@ -1188,6 +1191,10 @@ func (a *app) editorTabStrip(c *ui.Context, p palette, pane int) {
 					}
 				})
 			}
+			if tab := a.paneTab(pane); scriptKind(tab) != "" && iconButton(c, playIcon, "在终端运行当前脚本", false, p) {
+				a.focusPaneOn(pane)
+				a.runScript(tab)
+			}
 			if pane == 0 {
 				if iconButton(c, plusIcon, "新建文件", false, p) {
 					a.prompt = &namePrompt{}
@@ -1311,6 +1318,15 @@ func (a *app) terminalHeader(c *ui.Context, p palette) {
 			}
 		})
 	})
+	if current := a.currentTerminal(); current != nil {
+		label := "拆分终端"
+		if current.split != nil {
+			label = "取消终端拆分"
+		}
+		if iconButton(c, splitIcon, label, current.split != nil, p) {
+			a.splitTerminal()
+		}
+	}
 	if iconButton(c, plusIcon, "新建终端", false, p) {
 		a.newTerminal()
 	}
@@ -1333,7 +1349,7 @@ func (a *app) terminalHeader(c *ui.Context, p palette) {
 				ui.Scroll(c).FillWidth().MaxHeight(min(320, h/2)).Gap(1).Children(func() {
 					for i, t := range a.terms {
 						a.logOption(c, p, t.name, i == a.termSelected, func() {
-							a.termSelected = i
+							a.selectTerminal(i)
 							a.termMenuOpen = false
 						})
 					}
@@ -1350,8 +1366,16 @@ func (a *app) terminalHeader(c *ui.Context, p palette) {
 
 func (a *app) terminalView(c *ui.Context, p palette) {
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		if a.termSelected >= 0 && a.termSelected < len(a.terms) {
-			terminal.View(c, a.terms[a.termSelected].term).FillWidth().Grow(1)
+		if current := a.currentTerminal(); current != nil {
+			if pair := current.split; pair != nil {
+				ui.SplitPercent(c, &pair.share,
+					func() { a.terminalPane(c, pair.left) },
+					func() { a.terminalPane(c, pair.right) }).
+					SplitLimits(ui.SplitLimits{FirstMin: 80, SecondMin: 80}).
+					SplitReset(50).Fill().Label("终端分隔条")
+			} else {
+				a.terminalPane(c, current)
+			}
 		} else {
 			ui.Column(c).FillWidth().Grow(1).Center().Gap(10).Children(func() {
 				ui.Icon(c, terminalIcon).Size(24, 24).TextColor(p.muted)
@@ -1382,10 +1406,13 @@ func (a *app) terminalTab(c *ui.Context, p palette, index int, t *shellTab) (clo
 			if selected {
 				fg = p.text
 			}
+			if t.split != nil {
+				ui.Icon(c, splitIcon).Size(11, 11).TextColor(fg)
+			}
 			ui.Text(c, t.name).FontSize(11.5).TextColor(fg).MaxWidth(160).SingleLine().Ellipsis("…").Tooltip(t.name)
 		})
 		if name.Clicked() {
-			a.termSelected = index
+			a.selectTerminal(index)
 		}
 		if selected || group.Hovered() {
 			close := ui.ButtonBase(c).Size(18, 30).Radius(4).Center().Label("结束 " + t.name)
@@ -1399,16 +1426,6 @@ func (a *app) terminalTab(c *ui.Context, p palette, index int, t *shellTab) (clo
 		}
 	})
 	return closing
-}
-
-// closeTerminal ends a session of the terminal and takes its tab away.
-func (a *app) closeTerminal(index int) {
-	if index < 0 || index >= len(a.terms) {
-		return
-	}
-	a.terms[index].term.Close()
-	a.terms = append(a.terms[:index], a.terms[index+1:]...)
-	a.termSelected = selectionAfterClose(a.termSelected, index, len(a.terms))
 }
 
 // Keep the same tab when a preceding one closes. If the active tab closes,
@@ -1459,6 +1476,9 @@ func (a *app) gitHeader(c *ui.Context, p palette) {
 	}
 	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
 		a.branchSwitcher(c, p, "切换分支：").Grow(1).MinWidth(60)
+		if smallIconButton(c, diffIcon, reviewTitle, p) {
+			a.openReview()
+		}
 		if !a.gitBusy && smallIconButton(c, cloudDownloadIcon, "从所有远端获取", p) {
 			a.gitRemote("fetch", "--all")
 		}

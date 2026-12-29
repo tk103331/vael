@@ -20,7 +20,7 @@ import (
 // Version is the version of the core and of the app that speaks with it.
 // It changes with the core's behavior, so that a remote one is replaced
 // when it is older.
-const Version = "0.9.8"
+const Version = "0.9.9"
 
 // Connection describes how to reach the machine the core runs on. The
 // credentials are kept outside the editor's saved settings.
@@ -200,25 +200,43 @@ func (c Connection) CoreCommand() (Command, error) {
 	return Command{}, errors.New("未知的连接方式")
 }
 
-// TerminalCommand is the command that runs a shell on the host, in the
-// project.
-func (c Connection) TerminalCommand() (Command, error) {
+// SSH carries one command line, including for the embedded SSH client.
+// Quote each argument on its own so the host never interprets a script path.
+func (c Connection) sshTerminalCommand(argv []string) string {
+	start := "cd " + QuoteShell(c.Root) + " && exec "
+	if len(argv) == 0 {
+		return start + `"${SHELL:-/bin/sh}" -l`
+	}
+	quoted := make([]string, len(argv))
+	for i, arg := range argv {
+		quoted[i] = QuoteShell(arg)
+	}
+	return start + strings.Join(quoted, " ")
+}
+
+// TerminalCommand runs a program in a project PTY, defaulting to a login shell.
+func (c Connection) TerminalCommand(argv ...string) (Command, error) {
 	if err := c.Validate(); err != nil {
 		return Command{}, err
 	}
-	switch c.Kind {
-	case KindSSH:
+	if c.Kind == KindSSH {
 		args := c.sshOptions(true)
-		shell := `cd ` + QuoteShell(c.Root) + ` && exec "${SHELL:-/bin/sh}" -l`
-		return Command{"ssh", append(args, c.Target, shell)}, nil
+		return Command{"ssh", append(args, c.Target, c.sshTerminalCommand(argv))}, nil
+	}
+	if len(argv) == 0 {
+		argv = []string{"/bin/sh", "-l"}
+	}
+	switch c.Kind {
 	case KindDocker:
-		return Command{"docker", []string{"exec", "-it", "--workdir", c.Root, "--", c.Target, "/bin/sh", "-l"}}, nil
+		args := []string{"exec", "-it", "--workdir", c.Root, "--", c.Target}
+		return Command{"docker", append(args, argv...)}, nil
 	case KindWSL:
 		args := []string{}
 		if c.Target != "" {
 			args = append(args, "--distribution", c.Target)
 		}
-		return Command{"wsl.exe", append(args, "--cd", c.Root, "--exec", "/bin/sh", "-l")}, nil
+		args = append(args, "--cd", c.Root, "--exec")
+		return Command{"wsl.exe", append(args, argv...)}, nil
 	}
 	return Command{}, errors.New("未知的连接方式")
 }
@@ -531,16 +549,16 @@ func Connect(ctx context.Context, c Connection) (*Client, error) {
 	return client, nil
 }
 
-// TerminalConn opens an interactive shell through the configured Go transport.
-func (c Connection) TerminalConn(ctx context.Context) (io.ReadWriteCloser, error) {
+// TerminalConn opens a project PTY through the configured Go transport.
+func (c Connection) TerminalConn(ctx context.Context, argv ...string) (io.ReadWriteCloser, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
 	if c.Kind == KindDocker {
-		return c.dockerTerminal(ctx)
+		return c.dockerTerminal(ctx, argv)
 	}
 	if c.Kind == KindSSH && c.Auth != "" {
-		return c.sshTerminal(ctx)
+		return c.sshTerminal(ctx, argv)
 	}
 	return nil, fmt.Errorf("当前连接方式暂不支持内嵌远程终端")
 }

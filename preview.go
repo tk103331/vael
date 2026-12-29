@@ -383,17 +383,17 @@ func (a *app) svgPreviewView(c *ui.Context, p palette, f *fileTab, split bool) {
 			}
 		})
 	}
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Padding(16).Children(func() {
-		if f.svg == nil {
+	if f.svg == nil {
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Padding(16).Children(func() {
 			message := "SVG 无法预览，请检查源码。"
 			if f.svgErr != "" {
 				message = "SVG 无法预览：" + f.svgErr
 			}
 			ui.Text(c, message).FontSize(12).TextColor(p.muted)
-			return
-		}
-		ui.Image(c, f.svg).FillWidth().FillHeight().Fit(ui.Contain)
-	})
+		})
+		return
+	}
+	imageCanvas(c, p, f, f.svg)
 }
 
 // toggleBytesView shows the file that is open in hexadecimal, or puts back
@@ -461,25 +461,42 @@ func (a *app) toggleBytesView() {
 // markdownPreviewView draws the buffer as Markdown, with the source it is
 // rendered from. It reads the buffer every frame, so unsaved edits show.
 func (a *app) markdownPreviewView(c *ui.Context, p palette, f *fileTab, split bool) {
-	text := ""
-	if f.state != nil {
-		text = f.state.Buffer.String()
-	}
 	if !split {
 		ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(0, 10).Gap(6).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.edge).Children(func() {
 			ui.Icon(c, docIcon).Size(13, 13).TextColor(p.muted)
 			ui.Text(c, "Markdown 预览").FontSize(11.5).TextColor(p.muted).Grow(1)
+			if iconButton(c, outlineIcon, "文档大纲", a.rightPanel && a.rightSection == "outline", p) {
+				if a.rightPanel && a.rightSection == "outline" {
+					a.rightPanel = false
+				} else {
+					a.showRightPanel("outline")
+				}
+			}
 			if quiet(c, "显示源码", false, p) {
 				f.view = viewText
 			}
 		})
 	}
-	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+	scroll := ui.Scroll(c.Key(f)).TrackScroll(&f.markdown.scroll).FillWidth().Grow(1)
+	if f.state != nil && !f.state.ReadOnly {
+		if scroll.Shortcut(ui.Cmd, ui.KeyZ) {
+			f.state.Buffer.Undo()
+		}
+		if scroll.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) {
+			f.state.Buffer.Redo()
+		}
+	}
+	text := ""
+	if f.state != nil {
+		text = f.state.Buffer.String()
+	}
+	scroll.Children(func() {
 		ui.Column(c).FillWidth().Padding(20, 32).Children(func() {
-			markdown.View(c, text, nil)
+			markdown.View(c, text, f.markdownOptions())
 		})
 	})
+	a.autoSaveOnChange(f)
 }
 
 // imagePreviewView draws a picture at its size, within the window, with how
@@ -514,9 +531,7 @@ func (a *app) imagePreviewView(c *ui.Context, p palette, f *fileTab) {
 		})
 		return
 	}
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Padding(16).Children(func() {
-		ui.Image(c, f.image).FillWidth().Grow(1).MinWidth(0).Fit(ui.Contain)
-	})
+	imageCanvas(c, p, f, f.image)
 }
 
 // reloadPreview reads a picture or a file's bytes again, as its toolbar

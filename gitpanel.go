@@ -140,18 +140,13 @@ func (a *app) gitChangeRow(c *ui.Context, p palette, change workspace.Change, st
 		if b.Clicked() {
 			a.openDiff(change, staged)
 		}
-		backend, ctx, root := a.backend, a.projectCtx, a.repo.Root
+		root := a.repo.Root
 		icon, tip := plusIcon, "暂存 "+change.Path
 		if staged {
 			icon, tip = minusIcon, "取消暂存 "+change.Path
 		}
 		if !a.gitBusy && smallIconButton(c, icon, tip, p) {
-			a.runGitAction(func() error {
-				if staged {
-					return backend.Unstage(ctx, root, change)
-				}
-				return backend.Stage(ctx, root, change)
-			}, nil)
+			a.changeStage(change, staged)
 		}
 		if !staged && !a.gitBusy && smallIconButton(c, discardIcon, "放弃更改 "+change.Path, p) {
 			generation := a.generation
