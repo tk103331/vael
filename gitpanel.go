@@ -41,20 +41,83 @@ func gitChangeStatus(change workspace.Change, staged bool) (code, description st
 func (a *app) gitChangesView(c *ui.Context, p palette) {
 	ui.Column(c).Fill().MinHeight(0).Gap(6).Children(func() {
 		a.gitOperationView(c, p)
-		input := ui.TextInput(c, &a.commit).FillWidth().Height(32).Shrink(0).Padding(3, 8).Radius(5).
-			Placeholder("提交信息…").Label("提交信息")
-		a.panelInput(c, "commit", input)
-		canCommit := !a.gitBusy && strings.TrimSpace(a.commit) != ""
-		if ui.PrimaryButton(c, "提交已暂存的更改").FillWidth().Height(30).Shrink(0).Radius(5).
-			Disabled(!canCommit).Clicked() || input.Submitted() && canCommit {
-			backend, ctx, root, message := a.backend, a.projectCtx, a.repo.Root, a.commit
-			a.runGitAction(func() error { _, err := backend.Git(ctx, root, "commit", "-m", message); return err }, func() {
-				if a.commit == message {
-					a.commit = ""
-				}
-				a.invalidateGitHistory()
-			})
+		ui.Row(c).FillWidth().Height(32).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
+			input := ui.TextInput(c, &a.commit).Grow(1).MinWidth(0).Height(32).Padding(3, 8).Radius(5).
+				Placeholder("提交信息…").Label("提交信息")
+			a.panelInput(c, "commit", input)
+			if input.Submitted() && !a.gitBusy && strings.TrimSpace(a.commit) != "" {
+				a.performCommit(false)
+			}
+			aiTip := "使用已配置的 ACP Agent 生成提交信息"
+			if a.aiCommitBusy {
+				aiTip = "正在生成提交信息（点击停止）"
+			}
+			if iconButton(c, agentIcon, aiTip, a.aiCommitBusy, p) {
+				a.generateAICommitMessage()
+			}
+		})
+		if n := commitFirstLineLen(a.commit); n > 50 {
+			color := p.muted
+			if n > 72 {
+				color = p.warn
+			}
+			ui.Textf(c, "首行 %d 字符（建议不超过 72）", n).FontSize(10).TextColor(color)
 		}
+		stagedCount := a.changeCount(true)
+		unstagedCount := a.changeCount(false)
+		canCommit := !a.gitBusy && strings.TrimSpace(a.commit) != ""
+		commitLabel := "提交已暂存的更改"
+		if a.commitAmend {
+			commitLabel = "修改上次提交 (Amend)"
+		} else if stagedCount == 0 && unstagedCount > 0 {
+			commitLabel = "暂存全部并提交"
+		}
+		ui.Row(c).FillWidth().Height(30).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
+			if ui.PrimaryButton(c, commitLabel).Grow(1).MinWidth(0).Height(30).Radius(5).
+				Disabled(!canCommit).Clicked() {
+				a.performCommit(false)
+			}
+			more := ui.ButtonBase(c).Size(28, 30).Shrink(0).Radius(5).Center().
+				Background(p.card).Border(1, p.edge).Label("更多提交操作")
+			if more.Hovered() {
+				more.Background(p.edge)
+			}
+			more.Children(func() { ui.Icon(c, chevronDownIcon).Size(11, 11).TextColor(p.text) })
+			more.Tooltip("更多提交与储藏操作")
+			more.Menu(func(m *ui.Menu) {
+				if m.Item("提交并推送").Chosen() {
+					a.performCommit(true)
+				}
+				amendTitle := "修改上次提交 (Amend)"
+				if a.commitAmend {
+					amendTitle = "✓ 修改上次提交 (Amend)"
+				}
+				if m.Item(amendTitle).Chosen() {
+					a.toggleCommitAmend()
+				}
+				if m.Item("撤销上次提交（保留暂存）").Chosen() {
+					a.undoLastCommit()
+				}
+				m.Separator()
+				if m.Item("储藏更改…").Chosen() {
+					a.openStashPrompt(false)
+				}
+				if m.Item("储藏更改（含未跟踪文件）…").Chosen() {
+					a.openStashPrompt(true)
+				}
+				if m.Item("管理储藏…").Chosen() {
+					a.openStashList()
+				}
+				m.Separator()
+				treeTitle := "按目录树查看更改"
+				if a.commitTreeMode {
+					treeTitle = "✓ 按目录树查看更改"
+				}
+				if m.Item(treeTitle).Chosen() {
+					a.commitTreeMode = !a.commitTreeMode
+				}
+			})
+		})
 		ui.Scroll(c).Label("变更文件列表").FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 8, 0, 0).Gap(6).Children(func() {
 				conflicted := a.conflictedChanges()
@@ -68,18 +131,49 @@ func (a *app) gitChangesView(c *ui.Context, p palette) {
 					})
 				}
 				for _, staged := range []bool{true, false} {
+					staged := staged
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
 						title := "工作区更改"
 						if staged {
 							title = "已暂存的更改"
 						}
-						count := a.changeCount(staged)
-						a.gitSectionCount(c, p, title, count)
+						var sectionChanges []workspace.Change
 						for _, change := range a.repo.Changes {
 							if change.Conflicted() {
 								continue
 							}
 							if staged && change.Staged() || !staged && change.Unstaged() {
+								sectionChanges = append(sectionChanges, change)
+							}
+						}
+						count := len(sectionChanges)
+						ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, title).FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
+							if count > 0 {
+								ui.Textf(c, "%d", count).FontSize(10.5).TextColor(p.muted).FontFeatures("tnum")
+								if !a.gitBusy {
+									if staged {
+										if smallIconButton(c, minusIcon, "取消暂存全部更改", p) {
+											a.unstageAllChanges()
+										}
+									} else {
+										if smallIconButton(c, plusIcon, "暂存全部更改", p) {
+											a.stageAllChanges()
+										}
+										if smallIconButton(c, discardIcon, "放弃全部工作区更改", p) {
+											a.confirm = &confirmation{"放弃全部工作区更改？", "将还原所有已修改文件并删除未跟踪文件，此操作无法撤销。", func() {
+												a.discardAllUnstagedChanges()
+											}}
+										}
+									}
+								}
+							}
+						})
+						if a.commitTreeMode && count > 0 {
+							tree := buildChangeTree(sectionChanges)
+							a.renderChangeTree(c, p, tree, staged, 0)
+						} else {
+							for _, change := range sectionChanges {
 								a.gitChangeRow(c, p, change, staged)
 							}
 						}
@@ -123,9 +217,13 @@ func (a *app) gitOperationView(c *ui.Context, p palette) {
 }
 
 func (a *app) gitChangeRow(c *ui.Context, p palette, change workspace.Change, staged bool) {
+	a.gitChangeRowIndented(c, p, change, staged, 0, change.Path)
+}
+
+func (a *app) gitChangeRowIndented(c *ui.Context, p palette, change workspace.Change, staged bool, indent float32, displayName string) {
 	code, description := gitChangeStatus(change, staged)
 	color := logCodeColor(code, p)
-	ui.Row(c).FillWidth().Height(24).Gap(2).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Height(24).Padding(0, 0, 0, indent).Gap(2).AlignItems(ui.Center).Children(func() {
 		b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(24).Padding(0, 4).Gap(6).Radius(4).
 			AlignItems(ui.Center).Justify(ui.Start).Label(change.Path)
 		if b.Hovered() {
@@ -135,7 +233,7 @@ func (a *app) gitChangeRow(c *ui.Context, p palette, change workspace.Change, st
 		b.Children(func() {
 			ui.Text(c, code).Width(14).Shrink(0).Font("monospace").FontSize(10.5).FontWeight(650).
 				TextColor(color).TextAlign(ui.Center).Label(description)
-			ui.Text(c, change.Path).Grow(1).MinWidth(0).FontSize(11).TextColor(p.text).SingleLine().Ellipsis("…").TruncateStart()
+			ui.Text(c, displayName).Grow(1).MinWidth(0).FontSize(11).TextColor(p.text).SingleLine().Ellipsis("…").TruncateStart()
 		})
 		if b.Clicked() {
 			a.openDiff(change, staged)
@@ -208,7 +306,11 @@ func (a *app) openConflict(change workspace.Change) {
 func (a *app) gitHistoryView(c *ui.Context, p palette) {
 	ui.Column(c).Fill().MinHeight(0).Gap(3).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "提交历史").FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
+			title := "提交历史"
+			if a.commitPathFilter != "" {
+				title = "路径历史"
+			}
+			ui.Text(c, title).FontSize(12).FontWeight(650).TextColor(p.text).Grow(1)
 			if len(a.commits) > 0 {
 				ui.Textf(c, "%d", len(a.commits)).FontSize(10.5).TextColor(p.muted)
 			}
@@ -217,6 +319,16 @@ func (a *app) gitHistoryView(c *ui.Context, p palette) {
 				a.loadCommits()
 			}
 		})
+		if a.commitPathFilter != "" {
+			ui.Row(c).FillWidth().Height(24).Shrink(0).Padding(0, 6).Gap(4).Radius(4).
+				Background(p.selected).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.commitPathFilter).Font("monospace").FontSize(10.5).TextColor(p.text).
+					Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TruncateStart().Tooltip("当前仅显示影响此路径的提交：" + a.commitPathFilter)
+				if smallIconButton(c, xIcon, "清除路径筛选", p) {
+					a.clearFileHistoryFilter()
+				}
+			})
+		}
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c, &a.commitQuery).Grow(1).MinWidth(0).Height(24).Padding(1, 5).
 				Placeholder("检索提交说明或哈希…").Label("检索提交历史")

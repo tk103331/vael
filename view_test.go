@@ -314,7 +314,7 @@ func TestThePanelsAreValues(t *testing.T) {
 		id       string
 		position panelPosition
 	}{
-		{"files", panelLeft}, {"commit", panelLeft},
+		{"files", panelLeft}, {"commit", panelLeft}, {"github", panelLeft},
 		{"outline", panelRight}, {"agent", panelRight},
 		{"terminal", panelBottom}, {"git", panelBottom}, {"ports", panelBottom}, {"problems", panelBottom}, {"todo", panelBottom}, {"http-client", panelBottom}, {"debug", panelBottom},
 	}
@@ -328,7 +328,7 @@ func TestThePanelsAreValues(t *testing.T) {
 		}
 	}
 	for position, want := range map[panelPosition]int{
-		panelLeft: 2, panelRight: 2, panelBottom: 7,
+		panelLeft: 3, panelRight: 2, panelBottom: 7,
 	} {
 		shown := panelsAt(position)
 		if len(shown) != want {

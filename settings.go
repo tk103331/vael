@@ -45,6 +45,9 @@ func (a *app) resetSettingsSection(id string) {
 		a.pageGuide = 0
 		a.autoSave = autoSaveOff
 		a.trimOnSave, a.finalNewline, a.formatOnSave = false, false, false
+		a.organizeImportsOnSave, a.fixAllOnSave = false, false
+		a.diffEditMode, a.inlineBlame = false, true
+		a.startupWelcome, a.confirmBeforeQuit = false, false
 		a.tabSize = 0
 		a.indent = int(editor.IndentAuto)
 		a.whitespace = int(editor.WhitespaceSelection)

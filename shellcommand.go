@@ -35,12 +35,12 @@ func shellCommandPath() (string, error) {
 // LaunchServices, so that the new window has its menu bar and dock icon.
 func shellCommandText(exe, goos, appPath string) string {
 	if goos == "windows" {
-		return "@echo off\r\nrem " + shellCommandMarker + "\r\nstart \"\" " + cmdQuote(exe) + " --new-window %*\r\n"
+		return "@echo off\r\nrem " + shellCommandMarker + "\r\nfor %%A in (%*) do (\r\n  if \"%%~A\"==\"-w\" goto :wait\r\n  if \"%%~A\"==\"--wait\" goto :wait\r\n)\r\nstart \"\" " + cmdQuote(exe) + " --new-window %*\r\nexit /b %ERRORLEVEL%\r\n:wait\r\nstart \"\" /wait " + cmdQuote(exe) + " --new-window %*\r\n"
 	}
 	shellQuote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	if goos == "darwin" && appPath != "" {
 		app := shellQuote(appPath)
-		return "#!/bin/sh\n# " + shellCommandMarker + "\nexec open -n " + app + " --args --new-window --cwd \"$PWD\" \"$@\"\n"
+		return "#!/bin/sh\n# " + shellCommandMarker + "\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    -w|--wait) exec open -W -n " + app + " --args --new-window --cwd \"$PWD\" \"$@\" ;;\n  esac\ndone\nexec open -n " + app + " --args --new-window --cwd \"$PWD\" \"$@\"\n"
 	}
 	return "#!/bin/sh\n# " + shellCommandMarker + "\nexec " + shellQuote(exe) + " --new-window \"$@\"\n"
 }

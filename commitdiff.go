@@ -201,6 +201,15 @@ func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) 
 				count = "%d 项更改"
 			}
 			ui.Textf(c, count, len(d.files)).FontSize(10.5).TextColor(p.muted)
+			a.diffReviewToolbarControls(c, p)
+			if len(d.files) > 0 {
+				if iconButton(c, collapseAllIcon, "折叠全部文件", false, p) {
+					a.setCommitDiffFoldAll(d, true)
+				}
+				if iconButton(c, expandAllIcon, "展开全部文件", false, p) {
+					a.setCommitDiffFoldAll(d, false)
+				}
+			}
 			a.diffLayoutControls(c, p)
 		})
 		ui.Divider(c)
@@ -220,7 +229,9 @@ func (a *app) commitDiffView(c *ui.Context, p palette, d *commitDiff, pane int) 
 							switch {
 							case f.diff != nil:
 								f.diff.Layout = a.diffLayout
+								f.diff.ExpandUnchanged = a.diffExpandUnchanged
 								f.diff.Font, f.diff.LineHeight, f.diff.TabSize = a.editorFont(), a.editorLineHeight(), a.tabSize
+								a.syncDiffAnnotations(f.path, f.diff)
 								editor.DiffView(c, f.diff).FillWidth().Shrink(0)
 							case f.note != "":
 								ui.Text(c, f.note).FontSize(11).TextColor(p.muted).Padding(10)

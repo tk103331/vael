@@ -25,8 +25,12 @@ type fileTab struct {
 	state          *editor.State
 	// chat is the agent conversation this tab shows, rather than a file.
 	chat       *chatTab
-	diff       *editor.DiffState
-	commitDiff *commitDiff
+	diff         *editor.DiffState
+	diffFile     string
+	diffSavePath string
+	diffOriginal string
+	diffSaving   bool
+	commitDiff   *commitDiff
 	saving     bool
 	// view says how the tab shows its file: the editable text, a
 	// Markdown preview of it, a picture, or the file's bytes. A picture
@@ -56,6 +60,18 @@ type fileTab struct {
 	// preview takes its place until the file is edited or opened for
 	// good.
 	preview bool
+	// languageOverride holds a manual language selection ("" = auto-detect,
+	// "plain" = plain text, or an editor language name).
+	languageOverride string
+	// untitled marks an in-memory scratch buffer that has not been saved to disk yet.
+	untitled           bool
+	autoLangCheckedVer uint64
+	mdStatsVersion     uint64
+	mdStatsDone        bool
+	mdWords, mdMinutes int
+	jsonl              jsonlState
+	// ghItem is a GitHub issue or pull request shown in this tab.
+	ghItem *githubTab
 	// The indentation of the text, cached for the buffer version it was
 	// read from.
 	indentTabs    bool
@@ -83,6 +99,7 @@ type remoteProjectPicker struct {
 }
 type namePrompt struct {
 	name      string
+	dir       string
 	directory bool
 }
 type confirmation struct {
@@ -263,6 +280,55 @@ type app struct {
 	commitMore                       bool
 	commitQuery                      string
 	commitCancel                     context.CancelFunc
+	commitAmend                      bool
+	commitPathFilter                 string
+	commitPathIsDir                  bool
+	stashes                          []stashEntry
+	stashOpen                        bool
+	stashLoading                     bool
+	stashQuery                       string
+	stashSelected                    int
+	stashPrompt                      *stashCreatePrompt
+	comparePickPath                  string
+	diffExpandUnchanged              bool
+	diffEditMode                     bool
+	inlineBlame                      bool
+	startupWelcome                   bool
+	confirmBeforeQuit                bool
+	blamePath                        string
+	blameLine                        int
+	blameVersion                     uint64
+	blameReqID                       int
+	blameTimer                       *time.Timer
+	blameCancel                      context.CancelFunc
+	fileCompareOpen                  bool
+	fileCompareQuery                 string
+	fileCompareSelected              int
+	logComparePick                   string
+	tagsOpen                         bool
+	tagsLoading                      bool
+	tagsQuery                        string
+	gitTags                          []gitTagInfo
+	tagNewName, tagNewMessage        string
+	tagNewPush                       bool
+	remotesOpen                      bool
+	remotesLoading                   bool
+	gitRemotes                       []gitRemoteInfo
+	remoteNewName, remoteNewURL      string
+	remoteEditName                   string
+	crumbOpenKey                     string
+	crumbDirOverride                 string
+	untitledSeq                      int
+	saveAsPrompt                     *saveAsPrompt
+	commitTreeMode                   bool
+	aiCommitBusy                     bool
+	aiCommitCancel                   context.CancelFunc
+	pendingLaunchDiffs               [][2]string
+	reviewComments                   []reviewComment
+	reviewCommentSeq                 int
+	reviewDraft                      *reviewDraft
+	editorReviewPrompt               *reviewDraft
+	gh                               ghState
 	logCommits                       []logCommit
 	logShown                         []logCommit
 	logShownKey                      string
@@ -339,6 +405,12 @@ type app struct {
 	autoSave                         int
 	trimOnSave, finalNewline         bool
 	formatOnSave                     bool
+	organizeImportsOnSave            bool
+	fixAllOnSave                     bool
+	closedTabs                       []closedTab
+	languagePickerOpen               bool
+	languageQuery                    string
+	languageSelected                 int
 	lastActive                       string
 	lastActiveTab                    *fileTab
 	previewTarget                    string
@@ -470,7 +542,7 @@ type app struct {
 
 func newApp() *app {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, reading: map[string]uint64{}, sideWidth: defaultSideWidth, rightShare: defaultRightShare, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: defaultEditorShare, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, chat: &chatTab{state: chatState{caretPending: -1}}, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
+	return &app{projectCtx: ctx, projectCancel: cancel, backend: core.NewLocal(), chats: workspace.Chats{}, notifyAgent: true, inlineBlame: true, blameLine: -1, pluginStates: workspace.PluginStates{}, pluginStorage: workspace.PluginStorage{}, activitySize: 28, lsps: map[string]*lspSession{}, debugBreaks: dapBreaks{}, debugBreakpointOptions: map[string]map[int]workspace.DebugBreakpoint{}, debugExceptionEnabled: map[string]bool{}, debugInlineValues: true, debugShare: 62, reading: map[string]uint64{}, sideWidth: defaultSideWidth, rightShare: defaultRightShare, logShare: 74, logBranchShare: 20, rightSection: "outline", bottomTab: "terminal", editorShare: defaultEditorShare, splitShare: 50, inlinePreviewShare: 50, stamps: map[string]workspace.Stamp{}, stale: map[string]string{}, commandUses: map[string]int{}, entries: map[string][]workspace.Entry{}, expanded: map[string]bool{}, loading: map[string]bool{}, themeID: "vael-dark", iconID: "badges", fontFamily: "monospace", minimap: true, sidebar: true, section: "files", guides: true, autoClose: true, numbers: true, selected: -1, termSelected: -1, registryStatus: map[string]string{}, registryHas: map[string]bool{}, agentIcons: map[string]*ui.SVG{}, agentImages: map[string]ui.ImageSource{}, agentIconBusy: map[string]bool{}, chat: &chatTab{state: chatState{caretPending: -1}}, logLocalOpen: true, logRemoteOpen: true, logRemoteClosed: map[string]bool{}, logGraphOn: true, logDetailOn: true}
 }
 func (a *app) active() *fileTab {
 	if a.split && a.focusPane == 1 {
@@ -641,6 +713,8 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 		a.closeHTMLPreview(tab)
 	}
 	a.root, a.tabs, a.terms = root, nil, nil
+	a.closedTabs = nil
+	a.languagePickerOpen, a.languageQuery = false, ""
 	a.closeAllForwards()
 	a.detectedRunConfigs = nil
 	a.loadDetectedRunConfigurations()
@@ -660,6 +734,26 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.upstream, a.branchAhead, a.branchBehind, a.branchQuery = "", 0, 0, ""
 	a.logShown, a.logShownKey, a.logDetailHash = nil, "", ""
 	a.commitMore, a.commitQuery = false, ""
+	a.commitAmend, a.commitPathFilter, a.commitPathIsDir = false, "", false
+	a.stashes, a.stashOpen, a.stashLoading, a.stashQuery, a.stashPrompt = nil, false, false, "", nil
+	a.comparePickPath = ""
+	a.fileCompareOpen, a.fileCompareQuery = false, ""
+	a.logComparePick = ""
+	a.tagsOpen, a.tagsLoading, a.gitTags = false, false, nil
+	a.remotesOpen, a.remotesLoading, a.gitRemotes = false, false, nil
+	a.crumbOpenKey, a.crumbDirOverride = "", ""
+	a.saveAsPrompt = nil
+	if a.aiCommitCancel != nil {
+		a.aiCommitCancel()
+		a.aiCommitCancel = nil
+	}
+	a.aiCommitBusy = false
+	a.resetInlineBlame()
+	a.reviewComments, a.reviewDraft, a.editorReviewPrompt = nil, nil, nil
+	if a.gh.cancel != nil {
+		a.gh.cancel()
+	}
+	a.gh = ghState{}
 	a.logCommits, a.logSelected, a.logDetail = nil, -1, nil
 	a.logLoaded = false
 	a.logQuery, a.logAuthor, a.logBranch = "", "", ""
@@ -697,6 +791,11 @@ func (a *app) useProject(backend *core.Client, connection *core.Connection, root
 	a.pendingNewFiles = nil
 	for _, name := range newFiles {
 		a.createLaunchFile(name)
+	}
+	diffs := a.pendingLaunchDiffs
+	a.pendingLaunchDiffs = nil
+	for _, pair := range diffs {
+		a.compareTwoFiles(pair[0], pair[1])
 	}
 }
 func (a *app) loadDir(path string) {
@@ -846,7 +945,11 @@ func (a *app) openFileMode(path string, preview bool, jump func(*editor.State)) 
 			b := editor.NewBuffer(text)
 			b.SetLanguage(a.languageForFile(path))
 			font := a.editorFont()
-			tab := &fileTab{path: path, original: text, preview: preview,
+			initialView := viewText
+			if jsonlExt(path) {
+				initialView = viewJSONL
+			}
+			tab := &fileTab{path: path, original: text, preview: preview, view: initialView,
 				state: &editor.State{Buffer: b, KeepScrollbars: true, Font: font}}
 			a.bindSourceActions(tab)
 			if background || pane != a.focusPane {
@@ -888,6 +991,18 @@ func (a *app) bindSourceActions(tab *fileTab) {
 		m.Separator()
 		if m.Item("添加到对话").Chosen() {
 			a.addSelectionToAgent(tab)
+		}
+		if m.Item("添加审查批注…").Chosen() {
+			a.addEditorReviewComment()
+		}
+		if m.Item("与剪贴板比较").Chosen() {
+			a.compareWithClipboard()
+		}
+		if a.repo != nil && m.Item("与分支或修订比较…").Chosen() {
+			a.showCompareFileWithRef()
+		}
+		if a.repo != nil && m.Item("查看文件历史").Chosen() {
+			a.openFileHistory(tab.path, false)
 		}
 		if scriptKind(tab) != "" && m.Item("在终端运行当前脚本").Chosen() {
 			a.runScript(tab)
@@ -981,6 +1096,13 @@ func (a *app) pinPreviews() {
 }
 func (a *app) save() {
 	if !a.requireProject() {
+		if f := a.active(); f != nil && f.untitled {
+			a.openSaveAs(f)
+		}
+		return
+	}
+	if f := a.active(); f != nil && f.diff != nil && f.diffSavePath != "" {
+		a.saveDiffTab(f)
 		return
 	}
 	a.saveTab(a.active())
@@ -1001,6 +1123,7 @@ func (a *app) closeTab(index int) {
 				if f.commitDiff != nil && f.commitDiff.cancel != nil {
 					f.commitDiff.cancel()
 				}
+				a.recordClosedTab(f)
 				a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
 				a.selected = selectionAfterClose(a.selected, i, len(a.tabs))
 				a.removePaneTabs(map[*fileTab]bool{f: true})
@@ -1137,17 +1260,45 @@ func (a *app) openDiff(change workspace.Change, staged bool) {
 				return
 			}
 			before, after := editor.NewBuffer(old), editor.NewBuffer(next)
+			editable := !staged && change.Code[1] != 'D'
+			if editable {
+				if openTab := a.tabForPath(workingPath); openTab != nil && openTab.state != nil {
+					after = openTab.state.Buffer
+				}
+			}
 			before.SetLanguage(a.languageForFile(change.Path))
-			after.SetLanguage(a.languageForFile(change.Path))
+			if after.Language() == nil {
+				after.SetLanguage(a.languageForFile(change.Path))
+			}
 			label := "工作区"
 			if staged {
 				label = "已暂存"
 			}
-			a.tabs = append(a.tabs, &fileTab{path: change.Path + " · " + label, diff: &editor.DiffState{Old: before, New: after, Layout: editor.DiffSplit, KeepScrollbars: true, Font: a.editorFont(), LineHeight: a.editorLineHeight()}})
-			a.selected = len(a.tabs) - 1
+			diff := &editor.DiffState{
+				Old: before, New: after, Layout: a.diffLayout,
+				ExpandUnchanged: a.diffExpandUnchanged,
+				Editable:        editable && a.diffEditMode,
+				HunkActions:     editable,
+				KeepScrollbars:  true, Font: a.editorFont(), LineHeight: a.editorLineHeight(),
+			}
+			tab := &fileTab{path: change.Path + " · " + label, diff: diff, diffFile: change.Path}
+			if editable {
+				tab.diffSavePath = workingPath
+				tab.diffOriginal = next
+			}
+			a.attachDiffReviewHooks(tab, change.Path, diff)
+			a.tabs = append(a.tabs, tab)
+			a.focusTab(len(a.tabs) - 1)
 		})
 	}()
 }
+func (a *app) collapseAllFolders() {
+	if a.root == "" {
+		return
+	}
+	a.expanded = map[string]bool{a.root: true}
+}
+
 func (a *app) create() {
 	if !a.requireProject() {
 		return
@@ -1156,7 +1307,11 @@ func (a *app) create() {
 	if p == nil {
 		return
 	}
-	root, generation := a.root, a.generation
+	baseDir := a.root
+	if strings.TrimSpace(p.dir) != "" {
+		baseDir = p.dir
+	}
+	root, generation := baseDir, a.generation
 	name, directory := strings.TrimSpace(p.name), p.directory
 	backend := a.backend
 	ctx := a.projectCtx
@@ -1169,6 +1324,7 @@ func (a *app) create() {
 			a.report(err)
 			if err == nil {
 				a.prompt = nil
+				a.expanded[root] = true
 				a.loadDir(root)
 				a.refreshIndex()
 				if !directory {

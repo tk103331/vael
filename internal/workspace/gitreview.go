@@ -137,6 +137,8 @@ func ApplyGitHunk(ctx context.Context, root string, change Change, staged bool, 
 
 type LineCommit struct {
 	Hash, Subject string
+	Author        string
+	Time          int64
 }
 
 // Use the editor snapshot so that inserting unsaved lines cannot shift blame
@@ -156,7 +158,16 @@ func BlameLine(ctx context.Context, root, path, text string, line int) (LineComm
 	if strings.Trim(hash, "0") == "" {
 		return LineCommit{}, nil
 	}
+	var author string
+	if _, rest, found := strings.Cut(out, "\nauthor "); found {
+		author, _, _ = strings.Cut(rest, "\n")
+	}
+	var authorTime int64
+	if _, rest, found := strings.Cut(out, "\nauthor-time "); found {
+		ts, _, _ := strings.Cut(rest, "\n")
+		authorTime, _ = strconv.ParseInt(strings.TrimSpace(ts), 10, 64)
+	}
 	_, rest, _ := strings.Cut(out, "\nsummary ")
 	subject, _, _ := strings.Cut(rest, "\n")
-	return LineCommit{Hash: hash, Subject: subject}, nil
+	return LineCommit{Hash: hash, Subject: subject, Author: author, Time: authorTime}, nil
 }

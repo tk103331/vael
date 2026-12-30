@@ -547,7 +547,8 @@ func (a *app) snapshot() workspace.Session {
 		NoGuides: !a.guides, NoAutoClose: !a.autoClose, NoNumbers: !a.numbers, PageGuide: a.pageGuide,
 		Theme: a.themeID, Icons: a.iconID, TerminalTheme: a.terminalTheme, FontFamily: a.fontFamily, ActivitySize: float32(a.activitySize),
 		AutoSave: a.autoSave, TrimOnSave: a.trimOnSave, FinalNewline: a.finalNewline,
-		FormatOnSave: a.formatOnSave, Minimap: &a.minimap,
+		FormatOnSave: a.formatOnSave, OrganizeImportsOnSave: a.organizeImportsOnSave, FixAllOnSave: a.fixAllOnSave,
+		DiffEditMode: a.diffEditMode, NoInlineBlame: !a.inlineBlame, StartupWelcome: a.startupWelcome, ConfirmBeforeQuit: a.confirmBeforeQuit, Minimap: &a.minimap,
 		NoNotify: !a.notifyAgent, AgentIsolatedWorktree: a.agentIsolatedWorktree,
 		WorktreeLocation: a.worktreeLocation,
 		CommitShare:      a.commitShare, LogBranchShare: a.logBranchShare, CompactFolders: a.compactFolders, DiffUnified: a.diffLayout == editor.DiffUnified}
@@ -593,11 +594,11 @@ func (a *app) snapshot() workspace.Session {
 		s.DockerHost = a.connection.DockerHost
 	}
 	for _, f := range a.tabs {
-		if f.state != nil {
+		if f.state != nil && !f.untitled {
 			s.Files = append(s.Files, workspace.OpenFile{Path: f.path, Cursor: f.state.Cursor()})
 		}
 	}
-	if f := a.active(); f != nil && f.state != nil {
+	if f := a.active(); f != nil && f.state != nil && !f.untitled {
 		s.Active = f.path
 	}
 	return s
@@ -648,6 +649,9 @@ func (a *app) applyLayout(s workspace.Session) {
 		a.autoSave = s.AutoSave
 	}
 	a.trimOnSave, a.finalNewline, a.formatOnSave = s.TrimOnSave, s.FinalNewline, s.FormatOnSave
+	a.organizeImportsOnSave, a.fixAllOnSave = s.OrganizeImportsOnSave, s.FixAllOnSave
+	a.diffEditMode, a.inlineBlame = s.DiffEditMode, !s.NoInlineBlame
+	a.startupWelcome, a.confirmBeforeQuit = s.StartupWelcome, s.ConfirmBeforeQuit
 	a.pageGuide = s.PageGuide
 	a.notifyAgent = !s.NoNotify
 	a.agentIsolatedWorktree = s.AgentIsolatedWorktree

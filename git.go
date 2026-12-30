@@ -103,9 +103,17 @@ func (a *app) loadCommits() {
 	a.commitCancel = cancel
 	generation, root := a.generation, a.repo.Root
 	skip := len(a.commits)
+	pathFilter, isDir := a.commitPathFilter, a.commitPathIsDir
 	backend := a.backend
 	go func() {
-		output, err := backend.Git(ctx, root, "log", "--oneline", "--no-decorate", "-20", fmt.Sprintf("--skip=%d", skip))
+		args := []string{"log", "--oneline", "--no-decorate", "-20", fmt.Sprintf("--skip=%d", skip)}
+		if pathFilter != "" {
+			if !isDir {
+				args = append(args, "--follow")
+			}
+			args = append(args, "--", pathFilter)
+		}
+		output, err := backend.Git(ctx, root, args...)
 		a.update(func() {
 			defer cancel()
 			if generation != a.generation || ctx.Err() != nil {

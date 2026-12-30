@@ -33,6 +33,7 @@ type actionList struct {
 
 // referenceList is the places a name is used, which the editor lists.
 type referenceList struct {
+	title    string
 	items    []lspPlace
 	encoding string
 	selected int
@@ -106,7 +107,7 @@ func (a *app) quickFixes() {
 	if tab == nil || tab.state == nil || tab.diff != nil {
 		return
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		a.message = "这个文件没有语言服务器"
 		return
@@ -175,7 +176,7 @@ func (a *app) applyAction(action codeAction) {
 		if tab == nil {
 			return
 		}
-		server := a.lspServerFor(tab.path)
+		server := a.lspServerForTab(tab)
 		if server == nil {
 			return
 		}
@@ -274,7 +275,7 @@ func (a *app) findReferences() {
 	if tab == nil || tab.state == nil || tab.diff != nil {
 		return
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		a.message = "这个文件没有语言服务器"
 		return
@@ -301,8 +302,98 @@ func (a *app) findReferences() {
 			a.message = "没有找到引用"
 			return
 		}
-		a.refs = &referenceList{items: places, encoding: encoding}
+		a.refs = &referenceList{title: "引用", items: places, encoding: encoding}
 	})
+}
+
+func (a *app) gotoTypeDefinition() {
+	a.lspNavigateMethod("textDocument/typeDefinition", "类型定义", "没有找到类型定义")
+}
+
+func (a *app) gotoImplementation() {
+	a.lspNavigateMethod("textDocument/implementation", "实现", "没有找到接口或类型的实现")
+}
+
+func (a *app) lspNavigateMethod(method, title, emptyMsg string) {
+	tab := a.active()
+	if tab == nil || tab.state == nil || tab.diff != nil {
+		return
+	}
+	server := a.lspServerForTab(tab)
+	if server == nil {
+		a.message = "这个文件没有语言服务器"
+		return
+	}
+	session := a.lsps[server.Language]
+	if session == nil || session.wire == nil {
+		a.message = "语言服务器还没就绪"
+		return
+	}
+	text := tab.state.Buffer.String()
+	encoding := session.encoding
+	at := positionIn(text, tab.state.Cursor(), encoding)
+	session.wire.request(method, map[string]any{
+		"textDocument": map[string]any{"uri": fileURI(tab.path)},
+		"position":     at,
+	}, func(result json.RawMessage, err error) {
+		if err != nil {
+			a.message = title + "查询失败：" + err.Error()
+			return
+		}
+		places := lspLocations(result)
+		if len(places) == 0 {
+			a.message = emptyMsg
+			return
+		}
+		if len(places) == 1 {
+			a.openAtPlace(places[0], encoding)
+			return
+		}
+		a.refs = &referenceList{title: title, items: places, encoding: encoding}
+	})
+}
+
+// lspLocations decodes Location, []Location, or []LocationLink responses.
+func lspLocations(result json.RawMessage) []lspPlace {
+	if len(result) == 0 || string(result) == "null" {
+		return nil
+	}
+	var single struct {
+		URI   string   `json:"uri"`
+		Range lspRange `json:"range"`
+	}
+	if json.Unmarshal(result, &single) == nil && single.URI != "" {
+		if p := filePath(single.URI); p != "" {
+			return []lspPlace{{path: p, line: single.Range.Start.Line, character: single.Range.Start.Character}}
+		}
+	}
+	var many []struct {
+		URI                  string    `json:"uri"`
+		Range                lspRange  `json:"range"`
+		TargetURI            string    `json:"targetUri"`
+		TargetRange          lspRange  `json:"targetRange"`
+		TargetSelectionRange *lspRange `json:"targetSelectionRange"`
+	}
+	if json.Unmarshal(result, &many) != nil {
+		return nil
+	}
+	var places []lspPlace
+	for _, item := range many {
+		uri := item.URI
+		pos := item.Range.Start
+		if uri == "" && item.TargetURI != "" {
+			uri = item.TargetURI
+			if item.TargetSelectionRange != nil {
+				pos = item.TargetSelectionRange.Start
+			} else {
+				pos = item.TargetRange.Start
+			}
+		}
+		if p := filePath(uri); p != "" {
+			places = append(places, lspPlace{path: p, line: pos.Line, character: pos.Character})
+		}
+	}
+	return places
 }
 
 // lspPlaces reads the places a server listed: for references, and for what
@@ -338,7 +429,11 @@ func (a *app) referenceView(c *ui.Context, p palette) {
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(560).Padding(16).Gap(10).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "引用").FontSize(15).FontWeight(650).Grow(1)
+				heading := list.title
+				if heading == "" {
+					heading = "引用"
+				}
+				ui.Text(c, heading).FontSize(15).FontWeight(650).Grow(1)
 				ui.Textf(c, "%d 处", len(list.items)).FontSize(11).TextColor(p.muted)
 			})
 			ui.Scroll(c).FillWidth().MaxHeight(360).Children(func() {

@@ -83,6 +83,8 @@ const cliUsage = `用法：vael [选项] [目录或文件…]
 选项：
   --cwd DIR                 设置工作目录，所有相对路径以此为基准
   --new-window              在新窗口打开
+  -d, --diff LEFT RIGHT     对比两个文件（支持作为 git difftool）
+  -w, --wait                等待窗口关闭后退出（支持作为 git core.editor）
   --mcp-stdio               通过标准输入/输出启动只读 MCP 服务
   --project DIR             MCP 服务使用的项目目录
   --new-file PATH           创建并打开空文件
@@ -99,6 +101,8 @@ type launchOptions struct {
 	root, cwd string
 	files     []launchFile
 	newFiles  []string
+	diffs     [][2]string
+	wait      bool
 	another   bool
 	explicit  bool
 	help      bool
@@ -141,6 +145,15 @@ func parseLaunchOptions(args []string, currentDir string) (launchOptions, error)
 			options.explicit = true
 		case arg == newWindowFlag:
 			options.another, options.explicit = true, true
+		case arg == "-w" || arg == "--wait":
+			options.wait, options.another, options.explicit = true, true, true
+		case arg == "-d" || arg == "--diff":
+			if i+2 >= len(args) {
+				return options, fmt.Errorf("%s 需要两个文件路径参数", arg)
+			}
+			options.diffs = append(options.diffs, [2]string{args[i+1], args[i+2]})
+			i += 2
+			options.explicit = true
 		case arg == "--help" || arg == "-h":
 			options.help, options.explicit = true, true
 		case arg == "--version":
@@ -276,6 +289,18 @@ func parseLaunchOptions(args []string, currentDir string) (launchOptions, error)
 		options.newFiles[i], err = filepath.Abs(name)
 		if err != nil {
 			return options, err
+		}
+	}
+	for i := range options.diffs {
+		for side := 0; side < 2; side++ {
+			p := options.diffs[i][side]
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(options.cwd, p)
+			}
+			options.diffs[i][side], err = filepath.Abs(p)
+			if err != nil {
+				return options, err
+			}
 		}
 	}
 	return options, nil

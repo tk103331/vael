@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -226,6 +227,96 @@ func conflictAt(tab *fileTab, blocks []conflictBlock) (int, *conflictBlock) {
 	return len(blocks) - 1, &blocks[len(blocks)-1]
 }
 
+// autoMergeConflict attempts a safe automatic resolution for a conflict block:
+// identical sides, single-side modification against diff3 base, or non-overlapping
+// line changes against base. Returns ("", false) when both sides touch the same region.
+func autoMergeConflict(block conflictBlock) (string, bool) {
+	if block.ours == block.theirs {
+		return block.ours, true
+	}
+	if block.base == "" {
+		return "", false
+	}
+	if block.ours == block.base {
+		return block.theirs, true
+	}
+	if block.theirs == block.base {
+		return block.ours, true
+	}
+	// Three-way line-level check for non-overlapping edits relative to base.
+	baseLines := splitKeepNewline(block.base)
+	oursLines := splitKeepNewline(block.ours)
+	theirsLines := splitKeepNewline(block.theirs)
+	oStart, oEnd := diffSpan(baseLines, oursLines)
+	tStart, tEnd := diffSpan(baseLines, theirsLines)
+	// Disjoint spans in base: one side finishes before the other starts.
+	if oEnd <= tStart {
+		var merged []string
+		merged = append(merged, oursLines[:len(oursLines)-(len(baseLines)-oEnd)]...)
+		merged = append(merged, baseLines[oEnd:tStart]...)
+		merged = append(merged, theirsLines[tStart:]...)
+		return strings.Join(merged, ""), true
+	}
+	if tEnd <= oStart {
+		var merged []string
+		merged = append(merged, theirsLines[:len(theirsLines)-(len(baseLines)-tEnd)]...)
+		merged = append(merged, baseLines[tEnd:oStart]...)
+		merged = append(merged, oursLines[oStart:]...)
+		return strings.Join(merged, ""), true
+	}
+	return "", false
+}
+
+func splitKeepNewline(s string) []string {
+	if s == "" {
+		return nil
+	}
+	raw := linesOf(s)
+	out := make([]string, len(raw))
+	for i, l := range raw {
+		out[i] = l.text
+	}
+	return out
+}
+
+// diffSpan finds the minimal [start, end) range in base that differs from side.
+func diffSpan(base, side []string) (int, int) {
+	start := 0
+	for start < len(base) && start < len(side) && base[start] == side[start] {
+		start++
+	}
+	bEnd, sEnd := len(base), len(side)
+	for bEnd > start && sEnd > start && base[bEnd-1] == side[sEnd-1] {
+		bEnd--
+		sEnd--
+	}
+	return start, bEnd
+}
+
+// resolveSimpleConflicts automatically merges every trivially resolvable
+// conflict block in tab as a single undoable buffer edit.
+func (a *app) resolveSimpleConflicts(tab *fileTab) int {
+	if tab == nil || tab.state == nil {
+		return 0
+	}
+	blocks := a.conflictOf(tab)
+	var edits []editor.Edit
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if merged, ok := autoMergeConflict(blocks[i]); ok {
+			edits = append(edits, editor.Edit{Start: blocks[i].start, End: blocks[i].end, Text: merged})
+		}
+	}
+	if len(edits) == 0 {
+		a.message, a.messageKind = "没有可自动解决的简单冲突（需手动选择）。", "info"
+		return 0
+	}
+	tab.state.Buffer.Edit(edits...)
+	tab.preview = false
+	tab.conflictKnown = false
+	a.message, a.messageKind = fmt.Sprintf("已自动解决 %d 个简单冲突（可 ⌘/Ctrl+Z 撤销）。", len(edits)), "success"
+	return len(edits)
+}
+
 // resolveConflict keeps one side of a conflict, as a button of the toolbar
 // asks: the text of the file is edited, so Undo takes the resolution back.
 func (a *app) resolveConflict(tab *fileTab, index int, choice conflictChoice) {
@@ -331,6 +422,11 @@ func (a *app) conflictToolbar(c *ui.Context, p palette, tab *fileTab, pane int) 
 					a.focusPaneOn(pane)
 					a.resolveConflict(tab, index, choice.value)
 				}
+			}
+			ui.Spacer(c)
+			if quiet(c, "自动解决简单冲突", false, p) {
+				a.focusPaneOn(pane)
+				a.resolveSimpleConflicts(tab)
 			}
 		})
 	})

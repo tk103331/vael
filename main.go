@@ -51,13 +51,15 @@ func main() {
 	sessionPath, pathErr := workspace.SessionPath()
 	session, sessionErr := workspace.LoadSession(sessionPath)
 	root := launch.cwd
-	if !launch.explicit && sessionErr == nil && session.ConnectionKind == "" {
+	if !launch.explicit && sessionErr == nil && !session.StartupWelcome && session.ConnectionKind == "" {
 		if info, err := os.Stat(session.Root); err == nil && info.IsDir() {
 			root = session.Root
 		}
 	}
 	if launch.root != "" {
 		root = launch.root
+	} else if len(launch.diffs) > 0 {
+		root = filepath.Dir(launch.diffs[0][1])
 	} else if launch.explicit {
 		root = launch.cwd
 	}
@@ -66,6 +68,7 @@ func main() {
 		a := newApp()
 		a.pendingLaunchFiles = append([]launchFile(nil), launch.files...)
 		a.pendingNewFiles = append([]string(nil), launch.newFiles...)
+		a.pendingLaunchDiffs = append([][2]string(nil), launch.diffs...)
 		if pathErr == nil {
 			a.pluginStore.URL = defaultPluginStoreURL
 			a.agentsPath = filepath.Join(filepath.Dir(sessionPath), "agents.json")
@@ -113,7 +116,7 @@ func main() {
 		}
 		if sessionErr == nil {
 			a.applyLayout(session)
-			if !launch.explicit {
+			if !launch.explicit && !session.StartupWelcome {
 				a.pendingSession = &session
 			}
 		}
@@ -129,6 +132,13 @@ func main() {
 				e.PreventDefault()
 				a.update(func() {
 					a.confirm = &confirmation{"退出 Vael？", "仍有未保存的文件。退出将丢弃这些修改。", func() { a.win.Destroy() }}
+				})
+				return
+			}
+			if a.confirmBeforeQuit {
+				e.PreventDefault()
+				a.update(func() {
+					a.confirm = &confirmation{"退出 Vael？", "确定要关闭 Vael 窗口并退出吗？（可在「设置 → 编辑器」关闭此提示）", func() { a.win.Destroy() }}
 				})
 			}
 		})
@@ -146,7 +156,9 @@ func main() {
 		a.menus()
 		go a.checkUpdates(false)
 		a.probeAgents()
-		if !launch.another && !launch.explicit && sessionErr == nil && session.ConnectionKind != "" {
+		if !launch.explicit && sessionErr == nil && session.StartupWelcome {
+			// Leave the window on the welcome page with recent projects listed.
+		} else if !launch.another && !launch.explicit && sessionErr == nil && session.ConnectionKind != "" {
 			a.connectEnvironment(core.Connection{Kind: session.ConnectionKind, Target: session.Target, Root: session.Root, Binary: session.Binary,
 				Port: session.Port, Auth: session.ConnectionAuth, KeyPath: session.KeyPath, DockerHost: session.DockerHost,
 				ProxyJump: session.ConnectionProxyJump})
@@ -210,9 +222,13 @@ func (a *app) menus() {
 			mygo.Separator(),
 			item("快速打开文件…", "CmdOrCtrl+P", func() { a.quickQuery = ""; a.quickOpen = true }),
 			item("最近的文件…", "CmdOrCtrl+E", func() { a.recentQuery = ""; a.recentOpen = true }),
-			item("新建文件…", "CmdOrCtrl+N", func() { a.prompt = &namePrompt{} }),
+			item("新建未命名标签页", "CmdOrCtrl+N", a.newUntitledTab),
+			item("在项目中新建文件…", "", func() { a.prompt = &namePrompt{} }),
 			item("保存", "CmdOrCtrl+S", a.save),
+			item("另存为…", "CmdOrCtrl+Shift+S", func() { a.openSaveAs(a.active()) }),
+			item("保存全部", "CmdOrCtrl+Alt+S", a.saveAll),
 			mygo.Separator(),
+			item("重新打开关闭的标签页", "CmdOrCtrl+Shift+T", a.reopenClosedTab),
 			item("下一个标签页", "CmdOrCtrl+Shift+]", a.nextTab),
 			item("上一个标签页", "CmdOrCtrl+Shift+[", a.prevTab),
 			{Label: "关闭标签页", Submenu: []*mygo.MenuItem{
@@ -228,10 +244,47 @@ func (a *app) menus() {
 			item("命令面板…", "CmdOrCtrl+Shift+P", func() { a.paletteOpen = true }),
 			mygo.Separator(),
 			item("代码操作（快速修复）…", "CmdOrCtrl+.", a.quickFixes),
+			item("转到类型定义", "", a.gotoTypeDefinition),
+			item("查找实现…", "CmdOrCtrl+F12", a.gotoImplementation),
 			item("查找引用…", "Shift+F12", a.findReferences),
 			item("重命名符号…", "F2", a.renameSymbol),
 			item("格式化文件", "CmdOrCtrl+Shift+I", a.lspFormat),
+			item("整理导入 (Organize Imports)", "", a.organizeImportsCommand),
+			item("自动修复全部 (Fix All)", "", a.fixAllCommand),
+			item("更改语言模式…", "", a.openLanguagePicker),
 			item("运行当前 HTTP 请求", "", a.runHTTPAtCursor),
+			mygo.Separator(),
+			{Label: "多光标与行编辑", Submenu: []*mygo.MenuItem{
+				item("向上添加光标", "CmdOrCtrl+Alt+Up", func() { a.runEditorCommand(editor.AddCursorAbove) }),
+				item("向下添加光标", "CmdOrCtrl+Alt+Down", func() { a.runEditorCommand(editor.AddCursorBelow) }),
+				item("选择下一个匹配项", "", func() { a.runEditorCommand(editor.SelectNext) }),
+				item("选择全部匹配项", "", func() { a.runEditorCommand(editor.SelectAllMatches) }),
+				item("将选区拆分为多行光标", "", func() { a.runEditorCommand(editor.SplitSelectionIntoLines) }),
+				mygo.Separator(),
+				item("切换行注释", "CmdOrCtrl+/", func() { a.runEditorCommand(editor.ToggleComment) }),
+				item("上移当前行", "Alt+Up", func() { a.runEditorCommand(editor.MoveLinesUp) }),
+				item("下移当前行", "Alt+Down", func() { a.runEditorCommand(editor.MoveLinesDown) }),
+				item("向下复制行", "Shift+Alt+Down", func() { a.runEditorCommand(editor.DuplicateLinesDown) }),
+				item("排序选中行", "", func() { a.runEditorCommand(editor.SortLines) }),
+				item("去除重复行", "", func() { a.runEditorCommand(editor.UniqueLines) }),
+				item("去除行尾空白", "", func() { a.runEditorCommand(editor.TrimTrailingWhitespace) }),
+				mygo.Separator(),
+				{Label: "转换大小写与命名风格", Submenu: []*mygo.MenuItem{
+					item("全部大写 (UPPERCASE)", "", func() { a.runEditorCommand(editor.Uppercase) }),
+					item("全部小写 (lowercase)", "", func() { a.runEditorCommand(editor.Lowercase) }),
+					item("词首大写 (Title Case)", "", func() { a.runEditorCommand(editor.TitleCase) }),
+					item("小驼峰 (camelCase)", "", func() { a.runEditorCommand(editor.CamelCase) }),
+					item("大驼峰 (PascalCase)", "", func() { a.runEditorCommand(editor.PascalCase) }),
+					item("蛇形命名 (snake_case)", "", func() { a.runEditorCommand(editor.SnakeCase) }),
+					item("短横线命名 (kebab-case)", "", func() { a.runEditorCommand(editor.KebabCase) }),
+				}},
+			}},
+			{Label: "折叠", Submenu: []*mygo.MenuItem{
+				item("折叠当前代码块", "CmdOrCtrl+Alt+[", func() { a.runEditorCommand(editor.Fold) }),
+				item("展开当前代码块", "CmdOrCtrl+Alt+]", func() { a.runEditorCommand(editor.Unfold) }),
+				item("折叠全部", "", func() { a.runEditorCommand(editor.FoldAll) }),
+				item("展开全部", "", func() { a.runEditorCommand(editor.UnfoldAll) }),
+			}},
 			mygo.Separator(),
 			item("复制所选行的链接", "", a.copyLink),
 		}},
@@ -324,9 +377,30 @@ func (a *app) menus() {
 			item("检出标签或修订…", "", func() { a.revisionPrompt = &revisionPrompt{} }),
 			mygo.Separator(),
 			item(reviewTitle, "", a.openReview),
+			item("查看当前文件历史", "", a.openActiveFileHistory),
 			item("查看当前行的提交", "", a.openLineCommit),
+			item("切换行内 Git Blame", "", a.toggleInlineBlame),
+			item("下一个变更块", "", func() { a.stepDiffHunk(1) }),
+			item("上一个变更块", "", func() { a.stepDiffHunk(-1) }),
+			item("撤销当前变更块", "", a.revertCurrentHunk),
+			mygo.Separator(),
 			item("与分支比较…", "", a.showCompare),
+			item("当前文件与分支或修订比较…", "", a.showCompareFileWithRef),
+			item("与剪贴板比较", "", a.compareWithClipboard),
+			mygo.Separator(),
+			item("储藏更改…", "", func() { a.openStashPrompt(false) }),
+			item("管理储藏…", "", a.openStashList),
+			item("管理标签 (Tags)…", "", a.openTagsManager),
+			item("管理远端仓库 (Remotes)…", "", a.openRemotesManager),
+			item("撤销上次提交（保留暂存）", "", a.undoLastCommit),
+			item("自动解决当前文件的简单冲突", "", func() { a.resolveSimpleConflicts(a.active()) }),
+			mygo.Separator(),
+			item("添加审查批注…", "CmdOrCtrl+Shift+M", a.addEditorReviewComment),
+			item("发送审查批注到 Agent", "", a.sendReviewCommentsToAgent),
+			item("发送审查批注到终端", "", a.sendReviewCommentsToTerminal),
+			mygo.Separator(),
 			item("查看日志", "CmdOrCtrl+Shift+G", a.showLog),
+			item("GitHub PR 与 Issue", "", func() { a.showLeftPanel("github"); a.loadGitHub() }),
 			item("管理 Worktree…", "", a.showWorktrees),
 			mygo.Separator(),
 			item("获取所有远程更新", "", func() { a.gitRemote("fetch", "--all", "--prune") }),

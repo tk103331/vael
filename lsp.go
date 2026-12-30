@@ -137,6 +137,34 @@ func (a *app) saveLSPSettings() {
 	a.report(os.WriteFile(a.lspPath, data, 0o644))
 }
 
+// lspServerForTab resolves the language server for an open tab, honoring any
+// manual language override chosen from the status bar or command palette.
+func (a *app) lspServerForTab(tab *fileTab) *lspServer {
+	if tab == nil {
+		return nil
+	}
+	if tab.languageOverride == "plain" {
+		return nil
+	}
+	if tab.languageOverride != "" {
+		if a.lspSet.Languages == nil {
+			return nil
+		}
+		want := canonicalLSPLanguage(tab.languageOverride)
+		for _, candidate := range a.lspServers() {
+			if strings.EqualFold(candidate.Language, want) || strings.EqualFold(candidate.Language, tab.languageOverride) {
+				server := &candidate
+				if setting, ok := a.lspSet.Languages[server.Language]; ok && !setting.Enabled {
+					return nil
+				}
+				return server
+			}
+		}
+		return nil
+	}
+	return a.lspServerFor(tab.path)
+}
+
 // lspServerFor is the server of a file: the one whose extensions match it,
 // when the settings turned it on.
 func (a *app) lspServerFor(path string) *lspServer {
@@ -290,8 +318,10 @@ func (s *lspSession) initialize(root string) {
 						"documentationFormat": []string{"markdown", "plaintext"},
 					},
 				},
-				"definition": map[string]any{},
-				"formatting": map[string]any{},
+				"definition":     map[string]any{},
+				"typeDefinition": map[string]any{},
+				"implementation": map[string]any{},
+				"formatting":     map[string]any{},
 				"publishDiagnostics": map[string]any{
 					"versionSupport": true,
 				},
@@ -812,7 +842,7 @@ func (a *app) lspComplete(tab *fileTab, request editor.CompletionRequest) bool {
 	if tab == nil || tab.state == nil {
 		return false
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return false
 	}
@@ -928,7 +958,7 @@ func (a *app) lspHover(tab *fileTab, request editor.HoverRequest) bool {
 	if tab == nil || tab.state == nil {
 		return false
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return false
 	}
@@ -1001,7 +1031,7 @@ func (a *app) lspDefinition(tab *fileTab, offset int) bool {
 	if tab == nil || tab.state == nil {
 		return false
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return false
 	}
@@ -1079,7 +1109,7 @@ func (a *app) lspFormat() {
 		return
 	}
 	if !a.formatDocument(tab, nil) {
-		if a.lspServerFor(tab.path) == nil {
+		if a.lspServerForTab(tab) == nil {
 			a.message = "这个文件没有语言服务器"
 		} else {
 			a.message = "语言服务器还没就绪"
@@ -1094,7 +1124,7 @@ func (a *app) formatDocument(tab *fileTab, done func()) bool {
 	if tab == nil || tab.state == nil || tab.diff != nil {
 		return false
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return false
 	}
@@ -1171,7 +1201,7 @@ func (a *app) lspCurrent() *lspSession {
 	if tab == nil {
 		return nil
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return nil
 	}
@@ -1210,11 +1240,14 @@ func (a *app) lspDidOpen(tab *fileTab) {
 	if tab == nil || tab.state == nil || tab.diff != nil {
 		return
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return
 	}
-	session := a.lspSessionFor(server.Language)
+	session := a.lsps[server.Language]
+	if session == nil {
+		session = a.lspSessionFor(server.Language)
+	}
 	if session == nil {
 		return
 	}
@@ -1231,7 +1264,7 @@ func (a *app) lspDidSave(tab *fileTab, text string) {
 	if tab == nil || tab.state == nil {
 		return
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return
 	}
@@ -1248,7 +1281,7 @@ func (a *app) lspDidClose(tab *fileTab) {
 	if tab == nil {
 		return
 	}
-	server := a.lspServerFor(tab.path)
+	server := a.lspServerForTab(tab)
 	if server == nil {
 		return
 	}

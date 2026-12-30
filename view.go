@@ -95,6 +95,7 @@ var agentIcon = lineIcon(`<path d="M10 3c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1
 var historyIcon = lineIcon(`<path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/><polyline points="12 7 12 12 16 14"/>`)
 var symbolsIcon = lineIcon(`<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/>`)
 var compactTreeIcon = lineIcon(`<path d="M4 6h4m3 0h4m3 0h2M4 12h4m3 0h4m3 0h2M4 18h4m3 0h4m3 0h2"/><path d="M8 4v4m0 2v4m0 2v4"/>`)
+var collapseAllIcon = lineIcon(`<path d="M4 6h16M4 18h16"/><polyline points="8 11 12 8 16 11"/><polyline points="8 13 12 16 16 13"/>`)
 
 const (
 	titleBarHeight     = 40
@@ -453,6 +454,9 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 	if tab.commitDiff != nil {
 		name = tab.path
 	}
+	if tab.ghItem != nil {
+		name = tab.path
+	}
 	b := ui.ButtonBase(c.Key(tab)).Height(35).Padding(0, 10).Gap(6).AlignItems(ui.Center).Label(name)
 	revealTab(b, active)
 	if active {
@@ -471,6 +475,8 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 			} else {
 				ui.Image(c, a.agentTabLogo(tab.chat)).Size(12, 12).Shrink(0).TextColor(p.accent)
 			}
+		} else if tab.ghItem != nil {
+			ui.Icon(c, githubIcon).Size(12, 12).TextColor(p.accent)
 		} else if tab.diff != nil || tab.commitDiff != nil {
 			ui.Icon(c, diffIcon).Size(12, 12).TextColor(fg)
 		} else {
@@ -491,7 +497,7 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 		if tab.preview {
 			title.Italic()
 		}
-		if tab.state != nil && tab.state.Buffer.Modified() {
+		if (tab.state != nil && tab.state.Buffer.Modified()) || (tab.diff != nil && tab.diffSavePath != "" && tab.diff.New != nil && tab.diff.New.Modified()) {
 			ui.Text(c, "●").FontSize(8).TextColor(p.accent)
 		}
 		close := ui.ButtonBase(c).Size(16, 16).Radius(4).Center().Label("关闭 " + name)
@@ -526,6 +532,9 @@ func (a *app) editorTab(c *ui.Context, p palette, pane, i int, tab *fileTab) {
 	b.Tooltip(tip)
 	if b.DoubleClicked() {
 		tab.preview = false
+	}
+	if middleClicked(b) {
+		a.closePaneTab(pane, i)
 	}
 	if b.Clicked() {
 		a.focusPaneTab(pane, i)
@@ -742,6 +751,14 @@ func (a *app) view(c *ui.Context) {
 	a.branchRenamePromptView(c, p)
 	a.revisionPromptView(c, p)
 	a.compareView(c, p)
+	a.fileCompareView(c, p)
+	a.tagsManagerView(c, p)
+	a.remotesManagerView(c, p)
+	a.stashViews(c, p)
+	a.saveAsPromptView(c, p)
+	a.editorReviewPromptView(c, p)
+	a.githubNewIssueDialog(c, p)
+	a.languagePickerView(c, p)
 	a.settingsView(c, p)
 	a.quickOpenView(c, p)
 	a.recentView(c, p)
@@ -782,6 +799,9 @@ func (a *app) filesHeader(c *ui.Context, p palette) {
 		}
 		if iconButton(c, compactTreeIcon, tip, a.compactFolders, p) {
 			a.compactFolders = !a.compactFolders
+		}
+		if iconButton(c, collapseAllIcon, "折叠全部目录", false, p) {
+			a.collapseAllFolders()
 		}
 		if iconButton(c, refreshIcon, "刷新文件树与仓库", false, p) {
 			a.refreshIndex()
@@ -934,6 +954,23 @@ func (a *app) tree(c *ui.Context, p palette, dir string, depth int, width float3
 					a.openFile(e.Path)
 				}
 			}
+			targetDir := e.Path
+			if !e.Dir {
+				targetDir = filepath.Dir(e.Path)
+			}
+			if m.Item("新建文件…").Chosen() {
+				a.prompt = &namePrompt{dir: targetDir}
+			}
+			if m.Item("新建目录…").Chosen() {
+				a.prompt = &namePrompt{dir: targetDir, directory: true}
+			}
+			if m.Item("在终端中打开").Chosen() {
+				a.startTerminalInDir(targetDir)
+			}
+			if a.connection == nil && m.Item(revealInSystemLabel()).Chosen() {
+				mygo.Shell.ShowItemInFolder(e.Path)
+			}
+			m.Separator()
 			if m.Item("重命名…").Chosen() {
 				a.renameTarget, a.renameValue = e.Path, e.Name
 			}
@@ -941,7 +978,11 @@ func (a *app) tree(c *ui.Context, p palette, dir string, depth int, width float3
 				a.duplicateEntry(e.Path)
 			}
 			m.Separator()
-			if m.Item("删除").Chosen() {
+			delLabel := "删除"
+			if a.connection == nil {
+				delLabel = trashItemLabel()
+			}
+			if m.Item(delLabel).Chosen() {
 				a.deleteTarget = e.Path
 			}
 			m.Separator()
@@ -956,6 +997,32 @@ func (a *app) tree(c *ui.Context, p palette, dir string, depth int, width float3
 			}
 			if m.Item("复制路径").Chosen() {
 				mygo.Clipboard.WriteText(e.Path)
+			}
+			if rel, err := a.relativePath(a.root, e.Path); err == nil {
+				if m.Item("复制相对路径").Chosen() {
+					mygo.Clipboard.WriteText(rel)
+				}
+			}
+			if !e.Dir {
+				m.Separator()
+				if m.Item("选择以进行比较").Chosen() {
+					a.selectFileForCompare(e.Path)
+				}
+				if a.comparePickPath != "" && a.comparePickPath != e.Path {
+					if m.Item("与 " + filepath.Base(a.comparePickPath) + " 比较").Chosen() {
+						a.compareTwoFiles(a.comparePickPath, e.Path)
+					}
+				}
+			}
+			if a.repo != nil {
+				m.Separator()
+				histLabel := "查看文件历史"
+				if e.Dir {
+					histLabel = "查看目录历史"
+				}
+				if m.Item(histLabel).Chosen() {
+					a.openFileHistory(e.Path, e.Dir)
+				}
 			}
 		})
 		if row.DoubleClicked() && !e.Dir {
@@ -1066,9 +1133,16 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 			a.agentCenterView(c, p)
 			return
 		}
+		if f.ghItem != nil {
+			a.githubTabView(c, p, f.ghItem, pane)
+			return
+		}
 		if note, ok := a.stale[f.path]; ok {
 			ui.Row(c).FillWidth().Padding(7, 10).Gap(8).Background(p.warnSoft).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, note).FontSize(11.5).TextColor(p.text).Grow(1).SingleLine().Ellipsis("…")
+				if quiet(c, "对比磁盘版本", false, p) {
+					a.compareWithDisk(f)
+				}
 				if quiet(c, "重新加载", false, p) {
 					if f.view == viewImage || f.view == viewBytes {
 						a.reloadPreview(f)
@@ -1086,8 +1160,10 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 			return
 		}
 		if f.diff != nil {
-			a.fileDiffToolbar(c, p)
+			a.fileDiffToolbar(c, p, f)
 			f.diff.Layout = a.diffLayout
+			f.diff.ExpandUnchanged = a.diffExpandUnchanged
+			a.syncDiffAnnotations(f.diffFile, f.diff)
 			editor.DiffView(c, f.diff).FillWidth().Grow(1)
 			return
 		}
@@ -1122,6 +1198,9 @@ func (a *app) editorPane(c *ui.Context, p palette, pane int) {
 		case viewVideo:
 			a.videoPreviewView(c, p, f, pane)
 			return
+		case viewJSONL:
+			a.jsonlPreviewView(c, p, f, pane)
+			return
 		}
 		a.documentSourceView(c, p, f, pane)
 	})
@@ -1136,6 +1215,8 @@ func (a *app) documentSourceView(c *ui.Context, p palette, f *fileTab, pane int)
 	a.styleEditor(f.state)
 	a.lspEditor(f)
 	a.debugMarks(f)
+	a.updateInlineBlame(f)
+	a.maybeAutoDetectLanguage(f)
 	tab := f
 	f.state.OnGutterClick = func(line int) { a.debugGutterClick(tab, line) }
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -1196,8 +1277,8 @@ func (a *app) editorTabStrip(c *ui.Context, p palette, pane int) {
 				a.runScript(tab)
 			}
 			if pane == 0 {
-				if iconButton(c, plusIcon, "新建文件", false, p) {
-					a.prompt = &namePrompt{}
+				if iconButton(c, plusIcon, "新建未命名草稿标签页", false, p) {
+					a.newUntitledTab()
 				}
 			}
 			if pane == 1 {
@@ -1319,6 +1400,9 @@ func (a *app) terminalHeader(c *ui.Context, p palette) {
 		})
 	})
 	if current := a.currentTerminal(); current != nil {
+		if iconButton(c, searchIcon, "搜索终端输出 (⌘/Ctrl+F)", current.searchOpen, p) {
+			a.toggleTerminalSearch()
+		}
 		label := "拆分终端"
 		if current.split != nil {
 			label = "取消终端拆分"
@@ -1535,7 +1619,15 @@ func (a *app) dialogs(c *ui.Context, p palette) {
 					title = "新建目录"
 				}
 				ui.Text(c, title).FontSize(17).FontWeight(650)
-				ui.Text(c, "在项目根目录创建").FontSize(12).TextColor(p.muted)
+				where := "在项目根目录创建"
+				if prompt.dir != "" && prompt.dir != a.root {
+					if rel, err := a.relativePath(a.root, prompt.dir); err == nil {
+						where = "在 " + rel + " 中创建"
+					} else {
+						where = "在 " + prompt.dir + " 中创建"
+					}
+				}
+				ui.Text(c, where).FontSize(12).TextColor(p.muted)
 				input := ui.TextInput(c, &prompt.name).FillWidth().Placeholder("名称").AutoFocus()
 				submitted := input.Submitted()
 				ui.Row(c).FillWidth().Gap(8).Children(func() {
@@ -1616,7 +1708,11 @@ func (a *app) dialogs(c *ui.Context, p palette) {
 		path := a.deleteTarget
 		a.deleteTarget = ""
 		name := filepath.Base(path)
-		a.confirm = &confirmation{"删除“" + name + "”？", "此操作会永久删除该文件或目录，无法撤销。", func() { a.deleteEntry(path) }}
+		if a.connection == nil {
+			a.confirm = &confirmation{trashItemLabel() + "？", "将把“" + name + "”" + trashItemLabel() + "。", func() { a.deleteEntry(path) }}
+		} else {
+			a.confirm = &confirmation{"删除“" + name + "”？", "此操作会永久删除该文件或目录，无法撤销。", func() { a.deleteEntry(path) }}
+		}
 	}
 	if a.renameTarget != "" {
 		open := true

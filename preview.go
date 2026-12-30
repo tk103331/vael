@@ -33,6 +33,8 @@ const (
 	viewBytes
 	// viewVideo plays a video with the system's media engine.
 	viewVideo
+	// viewJSONL shows a JSON Lines / NDJSON file as an interactive table.
+	viewJSONL
 )
 
 // imageExts are the kinds of file the editor opens as a picture.

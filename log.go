@@ -624,12 +624,29 @@ func (a *app) logRow(c *ui.Context, p palette, commit logCommit, compact bool) {
 		if m.Item("查看提交 Diff").Chosen() {
 			a.openCommitDiff(commit.Hash, commit.Subject)
 		}
+		if m.Item("与 HEAD 比较").Chosen() {
+			a.openCommitRangeDiff(commit.Hash, "HEAD")
+		}
+		if m.Item("选择此提交以进行比较").Chosen() {
+			a.selectCommitForCompare(commit.Hash)
+		}
+		if a.logComparePick != "" && a.logComparePick != commit.Hash {
+			if m.Item("与 " + shortCommit(a.logComparePick) + " 比较").Chosen() {
+				a.openCommitRangeDiff(a.logComparePick, commit.Hash)
+			}
+		}
 		m.Separator()
 		if m.Item("复制哈希").Chosen() {
 			mygo.Clipboard.WriteText(commit.Hash)
 		}
 		if m.Item("复制提交信息").Chosen() {
 			mygo.Clipboard.WriteText(commit.Subject)
+		}
+		if m.Item("复制为 Patch").Chosen() {
+			a.copyCommitPatch(commit.Hash)
+		}
+		if m.Item("导出 Patch 文件…").Chosen() {
+			a.exportCommitPatch(commit.Hash)
 		}
 		m.Separator()
 		if m.Item("检出该提交").Chosen() {

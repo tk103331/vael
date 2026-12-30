@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -190,6 +191,7 @@ func (a *app) removeTabs(dropping []*fileTab) {
 		if f.commitDiff != nil && f.commitDiff.cancel != nil {
 			f.commitDiff.cancel()
 		}
+		a.recordClosedTab(f)
 		delete(a.stamps, f.path)
 		a.lspDidClose(f)
 	}
@@ -256,6 +258,9 @@ func tabMenu(c *ui.Context, a *app, tab *fileTab, index int, row ui.Element) {
 		if m.Item("移动到另一栏").Chosen() {
 			a.moveTabToNextPane()
 		}
+		if len(a.closedTabs) > 0 && m.Item("重新打开关闭的标签页").Chosen() {
+			a.reopenClosedTab()
+		}
 		if tab.chat != nil {
 			m.Separator()
 			chat := tab.chat
@@ -278,8 +283,29 @@ func tabMenu(c *ui.Context, a *app, tab *fileTab, index int, row ui.Element) {
 			a.sidebar = true
 			a.section = "files"
 		}
+		if a.connection == nil && tab.state != nil && tab.diff == nil && m.Item(revealInSystemLabel()).Chosen() {
+			mygo.Shell.ShowItemInFolder(tab.path)
+		}
 		if m.Item("复制路径").Chosen() {
 			mygo.Clipboard.WriteText(tab.path)
+		}
+		if rel, err := a.relativePath(a.root, tab.path); err == nil {
+			if m.Item("复制相对路径").Chosen() {
+				mygo.Clipboard.WriteText(rel)
+			}
+		}
+		if tab.state != nil && tab.diff == nil {
+			if m.Item("与剪贴板比较").Chosen() {
+				a.focusTab(index)
+				a.compareWithClipboard()
+			}
+			if a.repo != nil && m.Item("与分支或修订比较…").Chosen() {
+				a.focusTab(index)
+				a.showCompareFileWithRef()
+			}
+			if a.repo != nil && m.Item("查看文件历史").Chosen() {
+				a.openFileHistory(tab.path, false)
+			}
 		}
 		linkMenu(m, a, tab)
 	})
@@ -354,18 +380,71 @@ func (a *app) breadcrumbOfPane(c *ui.Context, p palette, f *fileTab, pane int) {
 					if last {
 						color = p.text
 					}
-					b := ui.ButtonBase(c).Height(20).Padding(0, 5).Radius(4).Label(segment)
+					crumbKey := fmt.Sprintf("pane-%d-%s-%d", pane, f.path, i)
+					open := a.crumbOpenKey == crumbKey
+					b := ui.ButtonBase(c.Key(crumbKey)).Height(20).Padding(0, 5).Radius(4).Label(segment)
+					if open {
+						b.Background(p.selected)
+					} else if b.Hovered() {
+						b.Background(p.edge)
+					}
 					b.Children(func() { ui.Text(c, segment).FontSize(11).TextColor(color).SingleLine().Ellipsis("…") })
-					b.Tooltip(segment)
+					if last && f.state != nil && f.diff == nil {
+						b.Tooltip(segment + " · 点击浏览文件符号")
+					} else if !last && !f.untitled {
+						b.Tooltip(segment + " · 点击浏览目录文件")
+					} else {
+						b.Tooltip(segment)
+					}
 					if b.Clicked() {
-						a.revealInTree(f.path)
-						a.sidebar = true
-						a.section = "files"
+						if open {
+							a.crumbOpenKey = ""
+							a.crumbDirOverride = ""
+						} else if (last && f.state != nil && f.diff == nil) || (!last && !f.untitled && a.root != "") {
+							a.crumbOpenKey = crumbKey
+							a.crumbDirOverride = ""
+						} else {
+							a.revealInTree(f.path)
+							a.sidebar = true
+							a.section = "files"
+						}
+					}
+					if open {
+						popOpen := true
+						ui.Popover(c, b, &popOpen, func() {
+							if last {
+								a.breadcrumbSymbolsPopover(c, p, f, pane)
+								return
+							}
+							dir := a.crumbDirOverride
+							if dir == "" {
+								sub := strings.Join(segments[:i+1], "/")
+								dir = a.joinPath(a.root, sub)
+							}
+							a.breadcrumbDirPopover(c, p, dir, pane)
+						})
+						if !popOpen {
+							a.crumbOpenKey = ""
+							a.crumbDirOverride = ""
+						}
 					}
 				}
 			})
 		})
-		if f.state == nil || f.diff != nil || (!markdownExt(f.path) && !svgExt(f.path) && !htmlExt(f.path)) {
+		if f.state == nil || f.diff != nil || (!markdownExt(f.path) && !svgExt(f.path) && !htmlExt(f.path) && !jsonlExt(f.path)) {
+			return
+		}
+		if jsonlExt(f.path) {
+			documentButton(c, "表格", f.view == viewJSONL, p, func() {
+				a.focusPane = pane
+				f.inlinePreview = false
+				f.view = viewJSONL
+			})
+			documentButton(c, "源码", f.view == viewText, p, func() {
+				a.focusPane = pane
+				f.inlinePreview = false
+				f.view = viewText
+			})
 			return
 		}
 		split := a.isSplitDocumentPreview(pane, f)

@@ -64,6 +64,11 @@ var panels = []panel{
 		},
 	},
 	{
+		ID: "github", Name: "GitHub", Tip: "GitHub PR 与 Issue", Icon: githubIcon, Position: panelLeft,
+		Header: (*app).githubHeader, View: (*app).githubView,
+		Badge: func(a *app) string { return a.githubBadge() },
+	},
+	{
 		ID: "outline", Name: "大纲", Tip: "显示/隐藏大纲", Title: "大纲", Icon: outlineIcon,
 		Position: panelRight, View: (*app).outlineView,
 	},

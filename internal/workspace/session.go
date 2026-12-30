@@ -91,10 +91,16 @@ type Session struct {
 	Minimap *bool
 	// AutoSave is when a file saves itself: never, as it is left, or a
 	// moment after its text stops changing.
-	AutoSave     int
-	TrimOnSave   bool
-	FinalNewline bool
-	FormatOnSave bool
+	AutoSave              int
+	TrimOnSave            bool
+	FinalNewline          bool
+	FormatOnSave          bool
+	OrganizeImportsOnSave bool
+	FixAllOnSave          bool
+	DiffEditMode          bool
+	NoInlineBlame         bool
+	StartupWelcome        bool
+	ConfirmBeforeQuit     bool
 	// NoNotify turns off the desktop notification that says an agent
 	// finished a turn while the window was not in front.
 	NoNotify              bool

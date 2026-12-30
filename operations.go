@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/egoist/mygo"
 )
 
 // gitRel is the path of a file of the project, as Git names it. The disk
@@ -26,6 +28,18 @@ func (a *app) tabForPath(path string) *fileTab {
 	for _, f := range a.tabs {
 		if f.path == path && f.diff == nil {
 			return f
+		}
+	}
+	if a.connection == nil && path != "" {
+		if realTarget, err := filepath.EvalSymlinks(path); err == nil {
+			for _, f := range a.tabs {
+				if f.diff != nil || f.untitled {
+					continue
+				}
+				if realOpen, err := filepath.EvalSymlinks(f.path); err == nil && realOpen == realTarget {
+					return f
+				}
+			}
 		}
 	}
 	return nil
@@ -104,8 +118,8 @@ func (a *app) duplicateEntry(path string) {
 	}()
 }
 
-// deleteEntry removes a file or a directory, and closes the editors of what
-// it removed.
+// deleteEntry moves a local file or directory to the system trash (or deletes
+// permanently on remote environments), and closes any open editors under it.
 func (a *app) deleteEntry(path string) {
 	if !a.requireProject() {
 		return
@@ -113,8 +127,17 @@ func (a *app) deleteEntry(path string) {
 	backend := a.backend
 	ctx := a.projectCtx
 	root, generation := a.root, a.generation
+	useTrash := a.connection == nil && a.win != nil
 	go func() {
-		err := backend.Remove(ctx, root, path)
+		var err error
+		if useTrash {
+			if err = mygo.Shell.TrashItem(path); err != nil {
+				// Fallback when system trash is unavailable (e.g. headless CI or tempfs).
+				err = backend.Remove(ctx, root, path)
+			}
+		} else {
+			err = backend.Remove(ctx, root, path)
+		}
 		a.update(func() {
 			if generation != a.generation {
 				return

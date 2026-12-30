@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -226,6 +225,9 @@ func (a *app) statusBar(c *ui.Context, p palette) {
 				a.showBottomPanel("debug")
 			}
 		}
+		if len(a.reviewComments) > 0 {
+			a.diffReviewToolbarControls(c, p)
+		}
 		if f := a.active(); f != nil && !compact {
 			path := f.path
 			if f.chat != nil {
@@ -241,6 +243,11 @@ func (a *app) statusBar(c *ui.Context, p palette) {
 			text(fmt.Sprintf("行 %d，列 %d", pos.Line+1, pos.Col+1)).Shrink(0).FontFeatures("tnum")
 			if selection := []rune(f.state.SelectedText()); len(selection) > 0 {
 				text(fmt.Sprintf("选中 %d 字符", len(selection))).FontFeatures("tnum")
+			}
+			if markdownExt(f.path) && !compact {
+				if words, mins := f.markdownStats(); words > 0 {
+					text(fmt.Sprintf("%d 字 · 约 %d 分钟", words, mins)).Shrink(0).FontFeatures("tnum")
+				}
 			}
 			state := "已保存"
 			if f.state.Buffer.Modified() {
@@ -258,7 +265,7 @@ func (a *app) statusBar(c *ui.Context, p palette) {
 			}
 			a.indentWidget(c, p, f)
 			a.lineEndingWidget(c, p, f)
-			text(strings.TrimPrefix(filepath.Ext(f.path), ".")).MaxWidth(80)
+			a.languageWidget(c, p, f)
 		}
 	})
 }
